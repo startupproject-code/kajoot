@@ -1351,57 +1351,56 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                   {/* Top Middle + Right: Shared Header + Two Team Waiting Panels */}
                   <div className="lg:col-span-9 flex flex-col gap-3 min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-2.5 px-1 shrink-0">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Users className="w-4 h-4 text-indigo-400 shrink-0" />
-                        <h2 className="text-base font-bold text-white truncate">
-                          ผู้เล่นในห้องรอคอย
-                        </h2>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-3 ml-auto">
-                        <div
-                          role="group"
-                          aria-label="โหมดจัดทีมผู้เล่น"
-                          data-testid="host-team-arrange-toggle"
-                          className="inline-flex items-center rounded-xl bg-slate-800 border border-slate-700 p-1 gap-1"
-                        >
-                          <button
-                            type="button"
-                            data-testid="team-mode-manual-btn"
-                            aria-pressed={teamArrangeMode === 'manual'}
-                            onClick={() => setTeamArrangeMode('manual')}
-                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                              teamArrangeMode === 'manual'
-                                ? 'bg-indigo-600 text-white shadow-sm'
-                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
-                            }`}
-                          >
-                            <ArrowLeftRight className="w-3.5 h-3.5" />
-                            <span>Manual</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="team-mode-equalization-btn"
-                            aria-pressed={teamArrangeMode === 'equalization'}
-                            onClick={() => void handleSelectEqualizationMode()}
-                            disabled={equalizingTeams}
-                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
-                              teamArrangeMode === 'equalization'
-                                ? 'bg-indigo-600 text-white shadow-sm'
-                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
-                            }`}
-                          >
-                            <Scale className="w-3.5 h-3.5" />
-                            <span>Equalization</span>
-                          </button>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Users className="w-4 h-4 text-indigo-400 shrink-0" />
+                          <h2 className="text-base font-bold text-white truncate">
+                            ผู้เล่นในห้องรอคอย
+                          </h2>
                         </div>
-
                         <span
                           data-testid="host-player-count"
                           className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
                         >
                           {roomState.totalPlayers} / {MAX_PLAYERS_PER_ROOM} คน
                         </span>
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="โหมดจัดทีมผู้เล่น"
+                        data-testid="host-team-arrange-toggle"
+                        className="inline-flex items-center rounded-xl bg-slate-800 border border-slate-700 p-1 gap-1 ml-auto"
+                      >
+                        <button
+                          type="button"
+                          data-testid="team-mode-manual-btn"
+                          aria-pressed={teamArrangeMode === 'manual'}
+                          onClick={() => setTeamArrangeMode('manual')}
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                            teamArrangeMode === 'manual'
+                              ? 'bg-indigo-600 text-white shadow-sm'
+                              : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                          }`}
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                          <span>Manual</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="team-mode-equalization-btn"
+                          aria-pressed={teamArrangeMode === 'equalization'}
+                          onClick={() => void handleSelectEqualizationMode()}
+                          disabled={equalizingTeams}
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                            teamArrangeMode === 'equalization'
+                              ? 'bg-indigo-600 text-white shadow-sm'
+                              : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                          }`}
+                        >
+                          <Scale className="w-3.5 h-3.5" />
+                          <span>Equalization</span>
+                        </button>
                       </div>
                     </div>
 

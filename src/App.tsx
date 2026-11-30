@@ -190,7 +190,7 @@ function AppContent() {
         </section>
 
         {/* Illustrated How-to-Play Section */}
-        <HowToPlaySection onJoinPlayer={() => setMode('PLAYER')} />
+        <HowToPlaySection />
 
         {/* Cute Characters Showcase */}
         <section id="characters" className="rounded-3xl bg-white border border-slate-200 p-6 sm:p-8 space-y-5">
