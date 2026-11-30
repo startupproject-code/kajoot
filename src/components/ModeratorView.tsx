@@ -1119,13 +1119,62 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
           </div>
         )}
 
-        {/* PHASE: LOBBY — LEFT QR + COMPACT WAITING LIST WITH KICK + RIGHT POSE CARDS STAGE */}
-        {roomState.phase === 'LOBBY' && (
-          <main
-            data-testid="host-lobby-main"
-            className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch"
-          >
-            {/* Left Panel: QR Code + Room Code */}
+        {/* PHASE: LOBBY */}
+        {roomState.phase === 'LOBBY' && (() => {
+          const isTeamMode = roomState.mode === 'team';
+          const redPlayers = isTeamMode
+            ? roomState.players.filter((p) => p.team === 'red')
+            : [];
+          const bluePlayers = isTeamMode
+            ? roomState.players.filter((p) => p.team === 'blue')
+            : [];
+
+          const renderLobbyPlayerRow = (p: (typeof roomState.players)[number]) => {
+            const poseMeta = resolvePlayerPoseImage(p.avatarId, p.poseId);
+            const isKicking = kickingPlayerId === p.id;
+            return (
+              <div
+                key={p.id}
+                data-testid={`lobby-list-player-${p.id}`}
+                className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl bg-slate-900/80 border border-slate-700/80"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CuteAvatar
+                    avatarId={p.avatarId}
+                    poseId={p.poseId}
+                    size={34}
+                    lazy
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-semibold text-sm text-white truncate">
+                        {p.name}
+                      </span>
+                      {isTeamMode && <TeamBadge team={p.team} compact />}
+                    </div>
+                    {poseMeta.id !== 'default' && (
+                      <div className="text-[11px] text-indigo-300 truncate">
+                        {poseMeta.label}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid={`kick-player-${p.id}`}
+                  disabled={isKicking}
+                  onClick={() => void handleKickLobbyPlayer(p.id)}
+                  aria-label={`นำ ${p.name} ออกจากห้อง`}
+                  title="นำผู้เล่นออกจากห้อง"
+                  className="min-h-[36px] min-w-[36px] px-2 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 inline-flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <UserX className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          };
+
+          const qrPanel = (
             <section
               data-testid="host-lobby-qr-panel"
               className="lg:col-span-3 rounded-3xl bg-slate-800/80 border border-slate-700 p-4 sm:p-5 flex flex-col justify-between gap-4"
@@ -1205,115 +1254,166 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 </button>
               </div>
             </section>
+          );
 
-            {/* Middle Panel: Compact Waiting Player List with Kick Action */}
-            <section
-              data-testid="host-lobby-player-list"
-              className="lg:col-span-3 rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[320px] lg:min-h-[540px]"
+          return (
+            <main
+              data-testid="host-lobby-main"
+              className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch"
             >
-              <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Users className="w-4 h-4 text-indigo-400 shrink-0" />
-                  <h2 className="text-base font-bold text-white truncate">
-                    ผู้เล่นในห้องรอคอย
-                  </h2>
-                </div>
-                <span
-                  data-testid="host-player-count"
-                  className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
-                >
-                  {roomState.totalPlayers} / {MAX_PLAYERS_PER_ROOM} คน
-                </span>
-              </div>
+              {qrPanel}
 
-              {roomState.mode === 'team' && (() => {
-                const standings = computeTeamStandings(roomState.players);
-                return (
+              {isTeamMode ? (
+                <>
+                  {/* Top Middle + Right: Two Team Waiting Panels */}
                   <div
                     data-testid="host-lobby-team-counts"
-                    className="grid grid-cols-2 gap-2 mb-3 shrink-0 text-xs font-bold"
+                    className="lg:col-span-9 grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch"
                   >
-                    <div className="rounded-xl border border-rose-500/40 bg-rose-950/45 px-2.5 py-1.5 text-rose-200 flex items-center justify-between">
-                      <span>ทีมแดง</span>
-                      <span className="font-mono tabular-nums">{standings.red.memberCount} คน</span>
-                    </div>
-                    <div className="rounded-xl border border-sky-500/40 bg-sky-950/45 px-2.5 py-1.5 text-sky-200 flex items-center justify-between">
-                      <span>ทีมน้ำเงิน</span>
-                      <span className="font-mono tabular-nums">{standings.blue.memberCount} คน</span>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {roomState.players.length === 0 ? (
-                <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-10 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
-                  <p className="text-sm text-slate-300 font-semibold">
-                    ยังไม่มีผู้เล่นในห้อง
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
-                  </p>
-                </div>
-              ) : (
-                <div className="flex-1 max-h-[460px] lg:max-h-[640px] overflow-y-auto space-y-2 pr-1">
-                  {roomState.players.map((p) => {
-                    const poseMeta = resolvePlayerPoseImage(p.avatarId, p.poseId);
-                    const isKicking = kickingPlayerId === p.id;
-                    return (
-                      <div
-                        key={p.id}
-                        data-testid={`lobby-list-player-${p.id}`}
-                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl bg-slate-900/80 border border-slate-700/80"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <CuteAvatar
-                            avatarId={p.avatarId}
-                            poseId={p.poseId}
-                            size={34}
-                            lazy
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="font-semibold text-sm text-white truncate">
-                                {p.name}
-                              </span>
-                              {roomState.mode === 'team' && <TeamBadge team={p.team} compact />}
-                            </div>
-                            {poseMeta.id !== 'default' && (
-                              <div className="text-[11px] text-indigo-300 truncate">
-                                {poseMeta.label}
-                              </div>
-                            )}
-                          </div>
+                    {/* Red Team Panel */}
+                    <section
+                      data-testid="host-lobby-team-red-list"
+                      className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[300px]"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Users className="w-4 h-4 text-rose-400 shrink-0" />
+                          <h2 className="text-base font-bold text-white truncate">
+                            ผู้เล่นในห้องรอคอย
+                          </h2>
                         </div>
-                        <button
-                          type="button"
-                          data-testid={`kick-player-${p.id}`}
-                          disabled={isKicking}
-                          onClick={() => void handleKickLobbyPlayer(p.id)}
-                          aria-label={`นำ ${p.name} ออกจากห้อง`}
-                          title="นำผู้เล่นออกจากห้อง"
-                          className="min-h-[36px] min-w-[36px] px-2 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 inline-flex items-center justify-center shrink-0 transition-colors"
+                        <span
+                          data-testid="host-player-count-red"
+                          className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
                         >
-                          <UserX className="w-4 h-4" />
-                        </button>
+                          {redPlayers.length} / {MAX_PLAYERS_PER_ROOM} คน
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
 
-            {/* Right Panel: Character Pose Cards Window */}
-            <div className="lg:col-span-6 min-w-0 flex">
-              <LobbyPoseStage
-                players={roomState.players}
-                roomCode={roomState.code}
-                mode={roomState.mode}
-              />
-            </div>
-          </main>
-        )}
+                      <div className="inline-flex items-center gap-3 self-start rounded-full border border-rose-500/50 bg-rose-950/60 px-3 py-1 text-xs font-bold text-rose-200 mb-3 shrink-0">
+                        <span>ทีมแดง</span>
+                        <span className="font-mono tabular-nums">{redPlayers.length} คน</span>
+                      </div>
+
+                      {redPlayers.length === 0 ? (
+                        <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
+                          <p className="text-sm text-slate-300 font-semibold">
+                            ยังไม่มีผู้เล่นในห้อง
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
+                          {redPlayers.map(renderLobbyPlayerRow)}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Blue Team Panel */}
+                    <section
+                      data-testid="host-lobby-team-blue-list"
+                      className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[300px]"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Users className="w-4 h-4 text-sky-400 shrink-0" />
+                          <h2 className="text-base font-bold text-white truncate">
+                            ผู้เล่นในห้องรอคอย
+                          </h2>
+                        </div>
+                        <span
+                          data-testid="host-player-count-blue"
+                          className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
+                        >
+                          {bluePlayers.length} / {MAX_PLAYERS_PER_ROOM} คน
+                        </span>
+                      </div>
+
+                      <div className="inline-flex items-center gap-3 self-start rounded-full border border-sky-500/50 bg-sky-950/60 px-3 py-1 text-xs font-bold text-sky-200 mb-3 shrink-0">
+                        <span>ทีมน้ำเงิน</span>
+                        <span className="font-mono tabular-nums">{bluePlayers.length} คน</span>
+                      </div>
+
+                      {bluePlayers.length === 0 ? (
+                        <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
+                          <p className="text-sm text-slate-300 font-semibold">
+                            ยังไม่มีผู้เล่นในห้อง
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
+                          {bluePlayers.map(renderLobbyPlayerRow)}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+
+                  {/* Bottom Row: Full-Width Character Pose Cards Window */}
+                  <div className="lg:col-span-12 min-w-0 flex">
+                    <LobbyPoseStage
+                      players={roomState.players}
+                      roomCode={roomState.code}
+                      mode={roomState.mode}
+                      layout="wide"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Single Mode Middle Panel: Compact Waiting Player List with Kick Action */}
+                  <section
+                    data-testid="host-lobby-player-list"
+                    className="lg:col-span-3 rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[320px] lg:min-h-[540px]"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Users className="w-4 h-4 text-indigo-400 shrink-0" />
+                        <h2 className="text-base font-bold text-white truncate">
+                          ผู้เล่นในห้องรอคอย
+                        </h2>
+                      </div>
+                      <span
+                        data-testid="host-player-count"
+                        className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
+                      >
+                        {roomState.totalPlayers} / {MAX_PLAYERS_PER_ROOM} คน
+                      </span>
+                    </div>
+
+                    {roomState.players.length === 0 ? (
+                      <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-10 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
+                        <p className="text-sm text-slate-300 font-semibold">
+                          ยังไม่มีผู้เล่นในห้อง
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex-1 max-h-[460px] lg:max-h-[640px] overflow-y-auto space-y-2 pr-1">
+                        {roomState.players.map(renderLobbyPlayerRow)}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Single Mode Right Panel: Character Pose Cards Window */}
+                  <div className="lg:col-span-6 min-w-0 flex">
+                    <LobbyPoseStage
+                      players={roomState.players}
+                      roomCode={roomState.code}
+                      mode={roomState.mode}
+                    />
+                  </div>
+                </>
+              )}
+            </main>
+          );
+        })()}
 
         {/* PHASE: QUESTION & REVEAL */}
         {(roomState.phase === 'QUESTION' || roomState.phase === 'REVEAL') && q && (

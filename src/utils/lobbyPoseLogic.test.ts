@@ -4,8 +4,10 @@ import { PlayerPublic } from '../shared/types';
 import {
   MAX_LOBBY_CARDS_PER_ROW,
   MAX_LOBBY_VISIBLE_CARDS,
+  computeWideVisibleCapacity,
   getWindowedCarouselItems,
   partitionLobbyPlayers,
+  partitionWideLobbyPlayers,
   rotateItems,
 } from './lobbyPoseLogic';
 
@@ -96,4 +98,25 @@ describe('lobbyPoseLogic', () => {
     assert.equal(leftWin[1].id, res.bottomRow[49].id);
     assert.equal(leftWin[2].id, res.bottomRow[0].id);
   });
+
+  it('activates wide auto-scroll as soon as wide-mode cards exceed the visible window capacity', () => {
+    assert.equal(computeWideVisibleCapacity(1320), 8);
+    assert.equal(computeWideVisibleCapacity(660), 4);
+    assert.equal(computeWideVisibleCapacity(320), 2);
+
+    assert.equal(partitionWideLobbyPlayers([], 8).mode, 'empty');
+    assert.equal(
+      partitionWideLobbyPlayers(Array.from({ length: 8 }, (_, i) => makePlayer(i + 1)), 8).mode,
+      'wide_static'
+    );
+    assert.equal(
+      partitionWideLobbyPlayers(Array.from({ length: 9 }, (_, i) => makePlayer(i + 1)), 8).mode,
+      'wide_carousel'
+    );
+    assert.equal(
+      partitionWideLobbyPlayers(Array.from({ length: 5 }, (_, i) => makePlayer(i + 1)), 4).mode,
+      'wide_carousel'
+    );
+  });
 });
+

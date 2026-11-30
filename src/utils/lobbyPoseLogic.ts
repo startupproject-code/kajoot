@@ -1,6 +1,7 @@
 import { PlayerPublic } from '../shared/types';
 
 export type LobbyDisplayMode = 'empty' | 'static_few' | 'static_grid' | 'dual_carousel';
+export type WideLobbyDisplayMode = 'empty' | 'wide_static' | 'wide_carousel';
 
 export interface PartitionedLobbyRows {
   mode: LobbyDisplayMode;
@@ -8,10 +9,42 @@ export interface PartitionedLobbyRows {
   bottomRow: PlayerPublic[];
 }
 
+export interface PartitionedWideLobby {
+  mode: WideLobbyDisplayMode;
+  players: PlayerPublic[];
+}
+
 export const DUAL_CAROUSEL_PLAYER_THRESHOLD = 10;
 export const LOBBY_CAROUSEL_INTERVAL_MS = 2000;
 export const MAX_LOBBY_VISIBLE_CARDS = 20;
 export const MAX_LOBBY_CARDS_PER_ROW = MAX_LOBBY_VISIBLE_CARDS / 2;
+export const WIDE_CARD_STEP_PX = 162; // 150px card + 12px gap
+export const DEFAULT_WIDE_VISIBLE_CAPACITY = 8;
+
+export function computeWideVisibleCapacity(
+  containerWidthPx: number,
+  cardStepPx: number = WIDE_CARD_STEP_PX,
+  cardGapPx: number = 12
+): number {
+  if (!Number.isFinite(containerWidthPx) || containerWidthPx <= 0) {
+    return DEFAULT_WIDE_VISIBLE_CAPACITY;
+  }
+  return Math.max(1, Math.floor((containerWidthPx + cardGapPx) / cardStepPx));
+}
+
+export function partitionWideLobbyPlayers(
+  players: PlayerPublic[],
+  visibleCapacity: number = DEFAULT_WIDE_VISIBLE_CAPACITY
+): PartitionedWideLobby {
+  if (players.length === 0) {
+    return { mode: 'empty', players: [] };
+  }
+  const safeCapacity = Math.max(1, Math.floor(visibleCapacity));
+  if (players.length <= safeCapacity) {
+    return { mode: 'wide_static', players };
+  }
+  return { mode: 'wide_carousel', players };
+}
 
 export function partitionLobbyPlayers(players: PlayerPublic[]): PartitionedLobbyRows {
   if (players.length === 0) {
