@@ -155,6 +155,7 @@ describe('showcaseLogic', () => {
     assert.equal(zeroZero.winner, 'tie');
     assert.equal(zeroZero.redHeightPercent, 0);
     assert.equal(zeroZero.blueHeightPercent, 0);
+    assert.equal(TEAM_SHOWCASE_TIMINGS.CELEBRATION_HOLD_MS, 10000);
   });
 });
 

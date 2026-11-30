@@ -133,7 +133,7 @@ service cloud.firestore {
           'code', 'hostUid', 'quizTitle', 'phase', 'currentQuestionIndex',
           'totalQuestions', 'currentQuestion', 'questionStartedAt', 'questionEndsAt',
           'answeredCount', 'totalPlayers', 'maxPlayers', 'answerCounts', 'leaderboard',
-          'createdAt', 'updatedAt', 'mode'
+          'createdAt', 'updatedAt', 'mode', 'nextRoomCode'
         ])
         && data.code is string && data.code.size() == 4 && data.code == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
@@ -170,7 +170,8 @@ service cloud.firestore {
         ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && (!('mode' in data) || (data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']));
+        && (!('mode' in data) || (data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']))
+        && (!('nextRoomCode' in data) || isValidRoomCode(data.nextRoomCode));
     }
 
     function isValidRoomHostData(data, roomCode) {
@@ -305,16 +306,27 @@ service cloud.firestore {
         && isValidRoomCode(roomCode)
         && isValidRoom(incoming(), roomCode)
         && existing().hostUid == request.auth.uid
-        && existing().phase != 'ENDED'
         && incoming().code == existing().code
         && incoming().hostUid == existing().hostUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (incoming().phase == existing().phase && incoming().diff(existing()).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
-          (incoming().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
-          (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
-          ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
+          (existing().phase != 'ENDED' && (
+            (incoming().phase == existing().phase && incoming().diff(existing()).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
+            (incoming().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+            (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+            ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
+          )) ||
+          (existing().phase == 'ENDED'
+            && incoming().phase == 'ENDED'
+            && !('nextRoomCode' in existing())
+            && 'nextRoomCode' in incoming()
+            && isValidRoomCode(incoming().nextRoomCode)
+            && incoming().nextRoomCode != roomCode
+            && exists(/databases/$(database)/documents/rooms/$(incoming().nextRoomCode))
+            && get(/databases/$(database)/documents/rooms/$(incoming().nextRoomCode)).data.hostUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nextRoomCode', 'updatedAt']))
         );
 
       allow delete: if isVerifiedUser()

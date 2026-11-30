@@ -94,13 +94,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [checkingRoom, setCheckingRoom] = useState(false);
+  const [autoJoiningNextRoom, setAutoJoiningNextRoom] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [muted, setMuted] = useState(false);
 
   const autoCheckedRef = useRef(false);
   const hadJoinedSelfRef = useRef(false);
   const intentionalLeaveRef = useRef(false);
+  const followingNextRoomRef = useRef<string | null>(null);
   const activeSessionRef = useRef<{ code: string; uid: string; phase?: RoomPhase } | null>(null);
+  const playerProfileRef = useRef<{ name: string; avatarId: AvatarId; poseId: string }>({
+    name: '',
+    avatarId: 'char_01',
+    poseId: DEFAULT_POSE_ID,
+  });
   const lastDisconnectSentAtRef = useRef(0);
   const lastPoseWriteAtRef = useRef(0);
   const poseCooldownUntilRef = useRef(0);
@@ -110,6 +117,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const lastPhaseRef = useRef<string | null>(null);
   const lastQuestionIdxRef = useRef<number>(-1);
   const submittedChoicesRef = useRef<Map<number, AnswerIndex>>(new Map());
+
+  playerProfileRef.current = {
+    name: (selfPlayerDoc?.name || playerName).trim() || 'ผู้เล่น',
+    avatarId: selfPlayerDoc?.avatarId ?? avatarId,
+    poseId: selfPlayerDoc?.poseId ?? poseId,
+  };
 
   const verifyAndProceedToProfile = async (codeToCheck: string) => {
     setCheckingRoom(true);
@@ -188,6 +201,84 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
     return () => unsub();
   }, [step, roomCode, guestPlayerId]);
+
+  // Automatically follow into the next round room when Moderator clicks "เปิดห้องรอบใหม่"
+  useEffect(() => {
+    if (
+      step !== 'IN_ROOM' ||
+      !roomDoc ||
+      roomDoc.phase !== 'ENDED' ||
+      !roomDoc.nextRoomCode ||
+      !/^\d{4}$/.test(roomDoc.nextRoomCode) ||
+      roomDoc.nextRoomCode === roomCode
+    ) {
+      return;
+    }
+
+    const nextCode = roomDoc.nextRoomCode;
+    if (followingNextRoomRef.current === nextCode) return;
+    followingNextRoomRef.current = nextCode;
+
+    let cancelled = false;
+    setAutoJoiningNextRoom(true);
+    setErrorMsg(null);
+
+    const followToNewRoom = async () => {
+      try {
+        const res = await checkFirebaseRoom(nextCode);
+        if (cancelled) return;
+        if (!res.exists || !res.hostUid) {
+          followingNextRoomRef.current = null;
+          setErrorMsg(res.error || 'ไม่สามารถย้ายไปยังห้องรอบใหม่ได้');
+          return;
+        }
+
+        const profile = playerProfileRef.current;
+        await joinFirebaseRoom({
+          code: nextCode,
+          hostUid: res.hostUid,
+          uid: guestPlayerId,
+          name: profile.name,
+          avatarId: profile.avatarId,
+          poseId: profile.poseId,
+        });
+        if (cancelled) return;
+
+        submittedChoicesRef.current.clear();
+        lastQuestionIdxRef.current = -1;
+        lastPhaseRef.current = null;
+        lastSoundSecRef.current = null;
+        hadJoinedSelfRef.current = false;
+        intentionalLeaveRef.current = false;
+        setSelectedChoice(null);
+        setVerifiedHostUid(res.hostUid);
+        setVerifiedQuizTitle(res.quizTitle || '');
+        setVerifiedRoomMode(res.mode === 'team' ? 'team' : 'single');
+        setPlayerName(profile.name);
+        setAvatarId(profile.avatarId);
+        setPoseId(profile.poseId);
+        setSelfPlayerDoc(null);
+        setRoomDoc(null);
+        setRoomCode(nextCode);
+      } catch (err) {
+        if (!cancelled) {
+          followingNextRoomRef.current = null;
+          setErrorMsg(
+            err instanceof Error ? err.message : 'ไม่สามารถย้ายไปยังห้องรอบใหม่ได้'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setAutoJoiningNextRoom(false);
+        }
+      }
+    };
+
+    void followToNewRoom();
+    return () => {
+      cancelled = true;
+    };
+  }, [step, roomDoc?.phase, roomDoc?.nextRoomCode, roomCode, guestPlayerId]);
 
   // Keep latest session + ended/showcase state in refs without restarting heartbeat effect across phase changes
   const isActiveRoomSession =
@@ -1191,6 +1282,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       {/* GAME ENDED: PODIUM + PERSONAL SUMMARY + LIVE LEADERBOARD */}
       {roomState.phase === 'ENDED' && (
         <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6 space-y-6">
+          {autoJoiningNextRoom && (
+            <div
+              data-testid="player-auto-follow-notice"
+              className="rounded-2xl bg-indigo-950/80 border border-indigo-400/60 px-4 py-3 text-center text-sm font-bold text-indigo-200 animate-pulse"
+            >
+              Moderator เปิดห้องรอบใหม่แล้ว กำลังพาคุณเข้าสู่ห้องรอคอยอัตโนมัติ...
+            </div>
+          )}
           {me && (
             <section
               data-testid="player-final-summary"

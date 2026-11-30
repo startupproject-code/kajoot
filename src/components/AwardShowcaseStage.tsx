@@ -202,13 +202,13 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
   return (
     <main
       data-testid="moderator-showcase-stage"
-      className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-6 sm:py-8 flex flex-col gap-5"
+      className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-5 sm:py-7 flex flex-col gap-5"
     >
       <audio ref={audioRef} preload="auto" className="hidden" />
 
-      {/* Top Title Row matching mockup layout */}
-      <div className="flex flex-wrap items-center justify-between gap-3 max-w-3xl w-full mx-auto">
-        <div>
+      {/* Top Title Row: Title Left, Action Buttons Firmly Top-Right */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 max-w-5xl w-full mx-auto">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
               สรุปผลการแข่งขันทั้งหมด
@@ -216,25 +216,25 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
             {mode === 'team' && (
               <span
                 data-testid="showcase-team-mode-label"
-                className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 border border-amber-400/50 px-2.5 py-0.5 text-xs font-extrabold text-amber-200"
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 border border-amber-400/50 px-2.5 py-0.5 text-xs font-extrabold text-amber-200 shrink-0"
               >
                 <Swords className="w-3.5 h-3.5" />
                 <span>Team Battle</span>
               </span>
             )}
           </div>
-          <p className="text-sm text-slate-400">
+          <p className="text-sm text-slate-400 truncate">
             {quizTitle} · ผู้เล่นทั้งหมด {totalPlayers} คน
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 shrink-0 sm:ml-auto">
           {stageStep === 'TEAM_WINNER' && (
             <button
               type="button"
               data-testid="showcase-next-podium-btn"
               onClick={() => setStageStep('PODIUM')}
-              className="min-h-[40px] px-3.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[40px] px-3.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <span>ประกาศอันดับ 1–3 ต่อ</span>
             </button>
@@ -243,7 +243,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
             type="button"
             data-testid="showcase-skip-btn"
             onClick={finishShowcase}
-            className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+            className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <FastForward className="w-4 h-4" />
             <span>ข้ามไปหน้าสรุปผล</span>
@@ -253,7 +253,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
 
       {/* Stage 1 (Team Battle only): Team Winner Bar Chart Reveal -> Stage 2: Individual Top 3 Podium */}
       {stageStep === 'TEAM_WINNER' ? (
-        <div className="w-full max-w-3xl mx-auto">
+        <div className="w-full max-w-5xl mx-auto">
           <TeamWinnerShowcaseStage
             players={frozenPlayersRef.current}
             muted={muted}
@@ -261,7 +261,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
           />
         </div>
       ) : (
-      <div className="w-full max-w-3xl mx-auto space-y-4">
+      <div className="w-full max-w-4xl mx-auto space-y-4">
         <PodiumStage
           players={frozenPlayersRef.current}
           mode={mode}

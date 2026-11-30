@@ -99,6 +99,7 @@ export interface FirestoreRoomDoc {
   maxPlayers: number;
   answerCounts: [number, number, number, number];
   leaderboard: PlayerPublic[];
+  nextRoomCode?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -307,8 +308,17 @@ export async function deleteQuizForUser(uid: string, quizId: string): Promise<vo
 export async function createFirebaseRoom(
   hostUid: string,
   quizInput: QuizSet,
-  mode: RoomMode = 'single'
-): Promise<{ code: string; quiz: QuizSet; mode: RoomMode }> {
+  mode: RoomMode = 'single',
+  options?: {
+    previousPlayers?: FirestorePlayerDoc[];
+    previousRoomCode?: string;
+  }
+): Promise<{
+  code: string;
+  quiz: QuizSet;
+  mode: RoomMode;
+  carriedPlayers: FirestorePlayerDoc[];
+}> {
   const cleanQuiz = sanitizeQuizForFirebase(quizInput);
   if (cleanQuiz.questions.length === 0) {
     throw new Error('ชุดคำถามต้องมีอย่างน้อย 1 ข้อ');
@@ -388,7 +398,126 @@ export async function createFirebaseRoom(
     handleFirestoreError(error, OperationType.CREATE, hostDataPath);
   }
 
-  return { code: chosenCode, quiz: cleanQuiz, mode: safeMode };
+  const carriedPlayers: FirestorePlayerDoc[] = [];
+  if (options?.previousPlayers && options.previousPlayers.length > 0) {
+    const seenIds = new Set<string>();
+    const seedList: FirestorePlayerDoc[] = [];
+
+    for (const prev of options.previousPlayers) {
+      if (seedList.length >= MAX_PLAYERS_PER_ROOM) break;
+      const pid = prev.id || prev.uid;
+      if (!pid || pid.length < 12 || pid.length > 128 || !isValidFirebaseId(pid)) continue;
+      if (seenIds.has(pid)) continue;
+      seenIds.add(pid);
+
+      const cleanName =
+        sanitizePlayerName(prev.name || '').slice(0, MAX_PLAYER_NAME_LEN) || 'ผู้เล่น';
+      const safePoseId = isValidPoseForAvatar(prev.avatarId, prev.poseId)
+        ? String(prev.poseId)
+        : DEFAULT_POSE_ID;
+      const assignedTeam: TeamId | undefined =
+        safeMode === 'team'
+          ? isValidTeamId(prev.team)
+            ? prev.team
+            : pickBalancedTeam(seedList)
+          : undefined;
+
+      seedList.push({
+        id: pid,
+        uid: pid,
+        roomCode: chosenCode,
+        hostUid,
+        name: cleanName,
+        ...(assignedTeam ? { team: assignedTeam } : {}),
+        avatarId: prev.avatarId,
+        poseId: safePoseId,
+        score: 0,
+        streak: 0,
+        bestStreak: 0,
+        correctCount: 0,
+        answeredCount: 0,
+        lastPoints: 0,
+        lastCorrect: null,
+        lastChoice: null,
+        rank: 1,
+        connected: true,
+      });
+    }
+
+    if (seedList.length > 0) {
+      const ranked = rankPlayers(seedList);
+      const batch = writeBatch(db);
+      for (const cp of seedList) {
+        batch.set(doc(db, 'rooms', chosenCode, 'players', cp.id), {
+          ...cp,
+          joinedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.update(doc(db, 'rooms', chosenCode), {
+        totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+        leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        serverClock.beginWrite('room');
+        await batch.commit();
+        serverClock.finishWrite('room');
+        carriedPlayers.push(...seedList);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `rooms/${chosenCode}/players`);
+      }
+    }
+  }
+
+  if (
+    options?.previousRoomCode &&
+    isValidRoomCode(options.previousRoomCode) &&
+    options.previousRoomCode !== chosenCode
+  ) {
+    try {
+      await updateDoc(doc(db, 'rooms', options.previousRoomCode), {
+        nextRoomCode: chosenCode,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      console.warn('Failed to link nextRoomCode on previous room:', error);
+    }
+  }
+
+  return { code: chosenCode, quiz: cleanQuiz, mode: safeMode, carriedPlayers };
+}
+
+export async function hostUpdateLobbyQuiz(params: {
+  code: string;
+  quiz: QuizSet;
+}): Promise<QuizSet> {
+  const cleanQuiz = sanitizeQuizForFirebase(params.quiz);
+  if (cleanQuiz.questions.length === 0) {
+    throw new Error('ชุดคำถามต้องมีอย่างน้อย 1 ข้อ');
+  }
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'rooms', params.code, 'hostData', 'quiz'), {
+    quiz: cleanQuiz,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'rooms', params.code), {
+    quizTitle: cleanQuiz.title,
+    totalQuestions: cleanQuiz.questions.length,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    serverClock.beginWrite('room');
+    await batch.commit();
+    serverClock.finishWrite('room');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
+  }
+
+  return cleanQuiz;
 }
 
 export function subscribeHostRoom(

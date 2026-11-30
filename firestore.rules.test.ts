@@ -425,4 +425,14 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     );
     assert.equal(invalidTeamPlayer.ok, false);
   });
+
+  it('allows host LOBBY quiz selection and one-time ENDED nextRoomCode link without unlocking ended scores', () => {
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+    for (const text of [rulesText, prodRules]) {
+      assert.match(text, /affectedKeys\(\)\.hasOnly\(\['quizTitle', 'totalQuestions', 'updatedAt'\]\)/);
+      assert.match(text, /!\('nextRoomCode' in existing\(\)\)/);
+      assert.match(text, /affectedKeys\(\)\.hasOnly\(\['nextRoomCode', 'updatedAt'\]\)/);
+    }
+  });
 });
+

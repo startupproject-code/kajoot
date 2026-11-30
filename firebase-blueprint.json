@@ -159,6 +159,13 @@
           "type": "string",
           "enum": ["single", "team"],
           "description": "Game mode for the room (single or team battle)."
+        },
+        "nextRoomCode": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4,
+          "description": "Optional 4-digit follow-up room code when host reopens a new round carrying over players."
         }
       },
       "required": [

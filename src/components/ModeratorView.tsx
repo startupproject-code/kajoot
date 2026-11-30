@@ -52,6 +52,7 @@ import {
   hostSetPlayerTeamInLobby,
   hostStartOrAdvanceQuestion,
   hostTransitionPhase,
+  hostUpdateLobbyQuiz,
   loadAllSavedQuizzes,
   roomDocToPublicState,
   saveQuizForUser,
@@ -221,6 +222,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const [kickingPlayerId, setKickingPlayerId] = useState<string | null>(null);
   const [swappingPlayerId, setSwappingPlayerId] = useState<string | null>(null);
   const [equalizingTeams, setEqualizingTeams] = useState(false);
+  const [changingLobbyQuiz, setChangingLobbyQuiz] = useState(false);
   const [fireworksBurstKey, setFireworksBurstKey] = useState(0);
 
   const csvInputRef = useRef<HTMLInputElement | null>(null);
@@ -842,7 +844,14 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     }
   };
 
-  const handleLaunchRoom = async (quizOverride?: QuizSet, modeOverride?: RoomMode) => {
+  const handleLaunchRoom = async (
+    quizOverride?: QuizSet,
+    modeOverride?: RoomMode,
+    carryOver?: {
+      previousPlayers?: FirestorePlayerDoc[];
+      previousRoomCode?: string;
+    }
+  ) => {
     soundFx.unlock();
     clearAuthError();
     const quizToLaunch = quizOverride ?? quiz;
@@ -874,6 +883,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     setCsvNotice(null);
     setRoomError(null);
     setLaunchingRoom(true);
+    lastHostBatchWriteAtRef.current = Date.now();
 
     try {
       let authedUser = user;
@@ -885,14 +895,15 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         return;
       }
 
-      const { code, quiz: cleanQuiz } = await createFirebaseRoom(
+      const { code, quiz: cleanQuiz, carriedPlayers } = await createFirebaseRoom(
         authedUser.uid,
         quizToLaunch,
-        modeToLaunch
+        modeToLaunch,
+        carryOver
       );
       void saveQuizForUser(authedUser.uid, cleanQuiz).catch(() => undefined);
 
-      setPlayersDocs([]);
+      setPlayersDocs(carriedPlayers);
       setAnswersDocs([]);
       setRoomDoc(null);
       setTeamArrangeMode('manual');
@@ -905,6 +916,49 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       );
     } finally {
       setLaunchingRoom(false);
+    }
+  };
+
+  const handleChangeLobbyQuiz = async (nextQuizId: string) => {
+    if (!activeRoomCode || !roomDoc || roomDoc.phase !== 'LOBBY' || changingLobbyQuiz) return;
+    if (nextQuizId === activeLiveQuiz?.id) return;
+
+    const targetQuiz = quizSets.find((item) => item.id === nextQuizId);
+    if (!targetQuiz) return;
+
+    const invalidIdx = targetQuiz.questions.findIndex(
+      (q) => !q.text.trim() || q.options.some((o) => !o.trim())
+    );
+    if (invalidIdx !== -1) {
+      setRoomError(
+        `ชุดคำถาม "${targetQuiz.title}" ยังกรอกคำถามหรือตัวเลือกไม่ครบในข้อที่ ${invalidIdx + 1}`
+      );
+      return;
+    }
+
+    if (estimateQuizPayloadBytes(targetQuiz) > MAX_FIRESTORE_QUIZ_BYTES) {
+      setRoomError(
+        `ชุดคำถาม "${targetQuiz.title}" มีขนาดรูปภาพรวมเกินขีดจำกัด 1 MB ของ Firestore`
+      );
+      return;
+    }
+
+    setRoomError(null);
+    setChangingLobbyQuiz(true);
+    lastHostBatchWriteAtRef.current = Date.now();
+    try {
+      const updatedQuiz = await hostUpdateLobbyQuiz({
+        code: activeRoomCode,
+        quiz: targetQuiz,
+      });
+      setActiveLiveQuiz(updatedQuiz);
+      setActiveQuizId(updatedQuiz.id);
+    } catch (err) {
+      setRoomError(
+        err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนชุดคำถามในห้องรอคอยได้'
+      );
+    } finally {
+      setChangingLobbyQuiz(false);
     }
   };
 
@@ -1284,6 +1338,39 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
 
                 <div className="text-[11px] text-slate-400 text-center break-all">
                   {joinUrl}
+                </div>
+
+                {/* Lobby Quiz Selector Dropdown */}
+                <div className="pt-2 border-t border-slate-700/80 space-y-1.5 text-left">
+                  <label
+                    htmlFor="lobby-quiz-select"
+                    className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-300"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span>เลือกชุดคำถาม</span>
+                    </span>
+                    <span className="text-[11px] text-indigo-300 font-mono tabular-nums">
+                      {activeLiveQuiz.questions.length} ข้อ
+                    </span>
+                  </label>
+                  <select
+                    id="lobby-quiz-select"
+                    data-testid="lobby-quiz-select"
+                    value={activeLiveQuiz.id}
+                    disabled={changingLobbyQuiz || launchingRoom}
+                    onChange={(e) => void handleChangeLobbyQuiz(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-600 text-white text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
+                  >
+                    {(quizSets.some((item) => item.id === activeLiveQuiz.id)
+                      ? quizSets
+                      : [activeLiveQuiz, ...quizSets]
+                    ).map((qItem) => (
+                      <option key={qItem.id} value={qItem.id}>
+                        {qItem.title} ({qItem.questions.length} ข้อ)
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -1873,11 +1960,18 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleLaunchRoom(activeLiveQuiz, roomState.mode)}
-                  className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold inline-flex items-center gap-2"
+                  data-testid="host-reopen-room-btn"
+                  disabled={launchingRoom}
+                  onClick={() =>
+                    void handleLaunchRoom(activeLiveQuiz, roomState.mode, {
+                      previousPlayers: playersDocs,
+                      previousRoomCode: activeRoomCode,
+                    })
+                  }
+                  className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>เปิดห้องรอบใหม่</span>
+                  <span>{launchingRoom ? 'กำลังเปิดห้องรอบใหม่...' : 'เปิดห้องรอบใหม่'}</span>
                 </button>
                 <button
                   type="button"
