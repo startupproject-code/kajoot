@@ -1265,92 +1265,89 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
 
               {isTeamMode ? (
                 <>
-                  {/* Top Middle + Right: Two Team Waiting Panels */}
-                  <div
-                    data-testid="host-lobby-team-counts"
-                    className="lg:col-span-9 grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch"
-                  >
-                    {/* Red Team Panel */}
-                    <section
-                      data-testid="host-lobby-team-red-list"
-                      className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[300px]"
+                  {/* Top Middle + Right: Shared Header + Two Team Waiting Panels */}
+                  <div className="lg:col-span-9 flex flex-col gap-3 min-w-0">
+                    <div className="flex items-center justify-between gap-2 px-1 shrink-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Users className="w-4 h-4 text-indigo-400 shrink-0" />
+                        <h2 className="text-base font-bold text-white truncate">
+                          ผู้เล่นในห้องรอคอย
+                        </h2>
+                      </div>
+                      <span
+                        data-testid="host-player-count"
+                        className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
+                      >
+                        {roomState.totalPlayers} / {MAX_PLAYERS_PER_ROOM} คน
+                      </span>
+                    </div>
+
+                    <div
+                      data-testid="host-lobby-team-counts"
+                      className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch"
                     >
-                      <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Users className="w-4 h-4 text-rose-400 shrink-0" />
-                          <h2 className="text-base font-bold text-white truncate">
-                            ผู้เล่นในห้องรอคอย
-                          </h2>
+                      {/* Red Team Panel */}
+                      <section
+                        data-testid="host-lobby-team-red-list"
+                        className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[280px]"
+                      >
+                        <div className="inline-flex items-center gap-3 self-start rounded-full border border-rose-500/50 bg-rose-950/60 px-3 py-1 text-xs font-bold text-rose-200 mb-3 shrink-0">
+                          <span>ทีมแดง</span>
+                          <span
+                            data-testid="host-player-count-red"
+                            className="font-mono tabular-nums"
+                          >
+                            {redPlayers.length} คน
+                          </span>
                         </div>
-                        <span
-                          data-testid="host-player-count-red"
-                          className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
-                        >
-                          {redPlayers.length} / {MAX_PLAYERS_PER_ROOM} คน
-                        </span>
-                      </div>
 
-                      <div className="inline-flex items-center gap-3 self-start rounded-full border border-rose-500/50 bg-rose-950/60 px-3 py-1 text-xs font-bold text-rose-200 mb-3 shrink-0">
-                        <span>ทีมแดง</span>
-                        <span className="font-mono tabular-nums">{redPlayers.length} คน</span>
-                      </div>
+                        {redPlayers.length === 0 ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
+                            <p className="text-sm text-slate-300 font-semibold">
+                              ยังไม่มีผู้เล่นในห้อง
+                            </p>
+                            <p className="text-xs text-slate-400">
+                              รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
+                            {redPlayers.map(renderLobbyPlayerRow)}
+                          </div>
+                        )}
+                      </section>
 
-                      {redPlayers.length === 0 ? (
-                        <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
-                          <p className="text-sm text-slate-300 font-semibold">
-                            ยังไม่มีผู้เล่นในห้อง
-                          </p>
-                          <p className="text-xs text-slate-400">
-                            รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
-                          </p>
+                      {/* Blue Team Panel */}
+                      <section
+                        data-testid="host-lobby-team-blue-list"
+                        className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[280px]"
+                      >
+                        <div className="inline-flex items-center gap-3 self-start rounded-full border border-sky-500/50 bg-sky-950/60 px-3 py-1 text-xs font-bold text-sky-200 mb-3 shrink-0">
+                          <span>ทีมน้ำเงิน</span>
+                          <span
+                            data-testid="host-player-count-blue"
+                            className="font-mono tabular-nums"
+                          >
+                            {bluePlayers.length} คน
+                          </span>
                         </div>
-                      ) : (
-                        <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
-                          {redPlayers.map(renderLobbyPlayerRow)}
-                        </div>
-                      )}
-                    </section>
 
-                    {/* Blue Team Panel */}
-                    <section
-                      data-testid="host-lobby-team-blue-list"
-                      className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[300px]"
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-2.5 shrink-0">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Users className="w-4 h-4 text-sky-400 shrink-0" />
-                          <h2 className="text-base font-bold text-white truncate">
-                            ผู้เล่นในห้องรอคอย
-                          </h2>
-                        </div>
-                        <span
-                          data-testid="host-player-count-blue"
-                          className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
-                        >
-                          {bluePlayers.length} / {MAX_PLAYERS_PER_ROOM} คน
-                        </span>
-                      </div>
-
-                      <div className="inline-flex items-center gap-3 self-start rounded-full border border-sky-500/50 bg-sky-950/60 px-3 py-1 text-xs font-bold text-sky-200 mb-3 shrink-0">
-                        <span>ทีมน้ำเงิน</span>
-                        <span className="font-mono tabular-nums">{bluePlayers.length} คน</span>
-                      </div>
-
-                      {bluePlayers.length === 0 ? (
-                        <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
-                          <p className="text-sm text-slate-300 font-semibold">
-                            ยังไม่มีผู้เล่นในห้อง
-                          </p>
-                          <p className="text-xs text-slate-400">
-                            รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
-                          {bluePlayers.map(renderLobbyPlayerRow)}
-                        </div>
-                      )}
-                    </section>
+                        {bluePlayers.length === 0 ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
+                            <p className="text-sm text-slate-300 font-semibold">
+                              ยังไม่มีผู้เล่นในห้อง
+                            </p>
+                            <p className="text-xs text-slate-400">
+                              รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
+                            {bluePlayers.map(renderLobbyPlayerRow)}
+                          </div>
+                        )}
+                      </section>
+                    </div>
                   </div>
 
                   {/* Bottom Row: Full-Width Character Pose Cards Window */}

@@ -298,7 +298,7 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
         {isWide && widePartitioned.mode === 'wide_static' && (
           <div
             data-testid="lobby-pose-wide-static"
-            className="flex-1 flex items-center justify-center gap-3 py-1 overflow-hidden"
+            className="flex-1 flex items-center justify-start gap-3 py-1 overflow-hidden"
           >
             {widePartitioned.players.map((p) => (
               <PoseCard key={p.id} player={p} sizeClass="w-[150px]" mode={mode} />
