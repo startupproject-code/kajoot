@@ -166,6 +166,29 @@ export function computeTeamRebalanceUpdates<
   return updates;
 }
 
+export function computeMissingTeamAssignments<
+  T extends { id: string; team?: TeamId | null },
+>(players: T[]): Array<{ id: string; team: TeamId }> {
+  if (players.length === 0) return [];
+  let redCount = 0;
+  let blueCount = 0;
+  for (const p of players) {
+    if (p.team === 'red') redCount += 1;
+    else if (p.team === 'blue') blueCount += 1;
+  }
+
+  const updates: Array<{ id: string; team: TeamId }> = [];
+  for (const p of players) {
+    if (!isValidTeamId(p.team)) {
+      const nextTeam: TeamId = redCount <= blueCount ? 'red' : 'blue';
+      if (nextTeam === 'red') redCount += 1;
+      else blueCount += 1;
+      updates.push({ id: p.id, team: nextTeam });
+    }
+  }
+  return updates;
+}
+
 export interface TeamStanding {
   team: TeamId;
   label: string;

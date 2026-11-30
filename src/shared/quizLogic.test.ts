@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   assignCorrectAnswerOrder,
   calculatePoints,
+  computeMissingTeamAssignments,
   computeTeamRebalanceUpdates,
   computeTeamStandings,
   exportQuizToCsv,
@@ -221,10 +222,15 @@ test('exportResultsToCsv neutralizes spreadsheet formula prefixes', () => {
   assert.ok(csvOut.includes("'+SUM(1,2)"));
 });
 
-test('pickBalancedTeam and computeTeamRebalanceUpdates keep teams balanced', () => {
-  assert.equal(pickBalancedTeam([]), 'red');
-  assert.equal(pickBalancedTeam([{ team: 'red' }]), 'blue');
-  assert.equal(pickBalancedTeam([{ team: 'red' }, { team: 'blue' }]), 'red');
+test('pickBalancedTeam alternates new players and computeTeamRebalanceUpdates equalizes teams', () => {
+  const joined: Array<{ team: 'red' | 'blue' }> = [];
+  for (let i = 0; i < 4; i += 1) {
+    joined.push({ team: pickBalancedTeam(joined) });
+  }
+  assert.deepEqual(
+    joined.map((p) => p.team),
+    ['red', 'blue', 'red', 'blue']
+  );
 
   const updates = computeTeamRebalanceUpdates([
     { id: 'p1', team: 'red' },
@@ -236,6 +242,19 @@ test('pickBalancedTeam and computeTeamRebalanceUpdates keep teams balanced', () 
   assert.deepEqual(updates, [
     { id: 'p3', team: 'blue' },
     { id: 'p4', team: 'blue' },
+  ]);
+
+  // Manual mode helper must preserve intentional uneven teams and only fill missing team IDs
+  const missingOnly = computeMissingTeamAssignments([
+    { id: 'p1', team: 'red' },
+    { id: 'p2', team: 'red' },
+    { id: 'p3', team: 'red' },
+    { id: 'p4', team: null },
+    { id: 'p5', team: undefined },
+  ]);
+  assert.deepEqual(missingOnly, [
+    { id: 'p4', team: 'blue' },
+    { id: 'p5', team: 'blue' },
   ]);
 });
 

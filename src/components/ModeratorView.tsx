@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   BarChart3,
   BookOpen,
@@ -21,6 +22,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Scale,
   ShieldCheck,
   Sparkles,
   Swords,
@@ -42,10 +44,12 @@ import {
   FirestorePlayerDoc,
   FirestoreRoomDoc,
   getSyncedServerNowMs,
+  hostAssignMissingTeamsInLobby,
   hostKickFirebasePlayer,
   hostPruneDisconnectedPlayers,
   hostRebalanceTeamsInLobby,
   hostRevealCurrentQuestion,
+  hostSetPlayerTeamInLobby,
   hostStartOrAdvanceQuestion,
   hostTransitionPhase,
   loadAllSavedQuizzes,
@@ -57,6 +61,7 @@ import {
 import { DEFAULT_QUIZ, SAMPLE_CSV_TEMPLATE } from '../shared/defaultQuiz';
 import { resolvePlayerPoseImage } from '../shared/characterPoses';
 import {
+  computeMissingTeamAssignments,
   computeTeamRebalanceUpdates,
   computeTeamStandings,
   exportQuizToCsv,
@@ -213,7 +218,10 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const [roomError, setRoomError] = useState<string | null>(null);
   const [launchingRoom, setLaunchingRoom] = useState(false);
   const [selectedRoomMode, setSelectedRoomMode] = useState<RoomMode>('single');
+  const [teamArrangeMode, setTeamArrangeMode] = useState<'manual' | 'equalization'>('manual');
   const [kickingPlayerId, setKickingPlayerId] = useState<string | null>(null);
+  const [swappingPlayerId, setSwappingPlayerId] = useState<string | null>(null);
+  const [equalizingTeams, setEqualizingTeams] = useState(false);
   const [fireworksBurstKey, setFireworksBurstKey] = useState(0);
 
   const csvInputRef = useRef<HTMLInputElement | null>(null);
@@ -487,7 +495,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     return () => window.clearTimeout(timer);
   }, [activeRoomCode, roomDoc, playersDocs, answersDocs]);
 
-  // Auto-balance Red vs Blue teams during LOBBY in Team Battle mode
+  // Manage Red vs Blue teams during LOBBY in Team Battle mode according to Manual / Equalization toggle
   useEffect(() => {
     if (
       !activeRoomCode ||
@@ -499,17 +507,21 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     ) {
       return;
     }
-    const needed = computeTeamRebalanceUpdates(playersDocs);
+    const needed =
+      teamArrangeMode === 'equalization'
+        ? computeTeamRebalanceUpdates(playersDocs)
+        : computeMissingTeamAssignments(playersDocs);
     if (needed.length === 0) return;
 
     rebalancingTeamsRef.current = true;
     const timer = window.setTimeout(() => {
-      void hostRebalanceTeamsInLobby({
-        code: activeRoomCode,
-        players: playersDocs,
-      })
+      const action =
+        teamArrangeMode === 'equalization'
+          ? hostRebalanceTeamsInLobby({ code: activeRoomCode, players: playersDocs })
+          : hostAssignMissingTeamsInLobby({ code: activeRoomCode, players: playersDocs });
+      void action
         .catch((err) => {
-          console.warn('Auto-rebalance teams failed:', err);
+          console.warn('Team arrangement sync failed:', err);
         })
         .finally(() => {
           rebalancingTeamsRef.current = false;
@@ -520,7 +532,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       window.clearTimeout(timer);
       rebalancingTeamsRef.current = false;
     };
-  }, [activeRoomCode, roomDoc?.phase, roomDoc?.mode, playersDocs]);
+  }, [activeRoomCode, roomDoc?.phase, roomDoc?.mode, playersDocs, teamArrangeMode]);
 
   // Auto-reveal when countdown reaches 0 OR all active players answered
   useEffect(() => {
@@ -884,6 +896,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       setPlayersDocs([]);
       setAnswersDocs([]);
       setRoomDoc(null);
+      setTeamArrangeMode('manual');
+      setSwappingPlayerId(null);
       setActiveLiveQuiz(cleanQuiz);
       setActiveRoomCode(code);
     } catch (err) {
@@ -923,6 +937,49 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       );
     } finally {
       setKickingPlayerId((prev) => (prev === playerId ? null : prev));
+    }
+  };
+
+  const handleSwapLobbyPlayerTeam = async (playerId: string, nextTeam: 'red' | 'blue') => {
+    if (!activeRoomCode || swappingPlayerId === playerId) return;
+    setSwappingPlayerId(playerId);
+    setRoomError(null);
+    lastHostBatchWriteAtRef.current = Date.now();
+    try {
+      await hostSetPlayerTeamInLobby({
+        code: activeRoomCode,
+        playerId,
+        team: nextTeam,
+        players: playersDocs,
+      });
+    } catch (err) {
+      setRoomError(
+        err instanceof Error ? err.message : 'ไม่สามารถย้ายทีมผู้เล่นได้'
+      );
+    } finally {
+      setSwappingPlayerId((prev) => (prev === playerId ? null : prev));
+    }
+  };
+
+  const handleSelectEqualizationMode = async () => {
+    setTeamArrangeMode('equalization');
+    if (!activeRoomCode || equalizingTeams) return;
+    if (computeTeamRebalanceUpdates(playersDocs).length === 0) return;
+
+    setEqualizingTeams(true);
+    setRoomError(null);
+    lastHostBatchWriteAtRef.current = Date.now();
+    try {
+      await hostRebalanceTeamsInLobby({
+        code: activeRoomCode,
+        players: playersDocs,
+      });
+    } catch (err) {
+      setRoomError(
+        err instanceof Error ? err.message : 'ไม่สามารถจัดแบ่งทีมให้เท่ากันได้'
+      );
+    } finally {
+      setEqualizingTeams(false);
     }
   };
 
@@ -1068,6 +1125,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 setActiveLiveQuiz(null);
                 setPlayersDocs([]);
                 setAnswersDocs([]);
+                setTeamArrangeMode('manual');
+                setSwappingPlayerId(null);
               }}
               className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
@@ -1132,6 +1191,11 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
           const renderLobbyPlayerRow = (p: (typeof roomState.players)[number]) => {
             const poseMeta = resolvePlayerPoseImage(p.avatarId, p.poseId);
             const isKicking = kickingPlayerId === p.id;
+            const isSwapping = swappingPlayerId === p.id;
+            const currentTeam = p.team === 'blue' ? 'blue' : 'red';
+            const nextTeam = currentTeam === 'red' ? 'blue' : 'red';
+            const showManualSwap = isTeamMode && teamArrangeMode === 'manual';
+
             return (
               <div
                 key={p.id}
@@ -1159,17 +1223,36 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  data-testid={`kick-player-${p.id}`}
-                  disabled={isKicking}
-                  onClick={() => void handleKickLobbyPlayer(p.id)}
-                  aria-label={`นำ ${p.name} ออกจากห้อง`}
-                  title="นำผู้เล่นออกจากห้อง"
-                  className="min-h-[36px] min-w-[36px] px-2 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 inline-flex items-center justify-center shrink-0 transition-colors"
-                >
-                  <UserX className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {showManualSwap && (
+                    <button
+                      type="button"
+                      data-testid={`swap-team-${p.id}`}
+                      disabled={isSwapping || isKicking}
+                      onClick={() => void handleSwapLobbyPlayerTeam(p.id, nextTeam)}
+                      aria-label={`ย้าย ${p.name} ไป${nextTeam === 'red' ? 'ทีมแดง' : 'ทีมน้ำเงิน'}`}
+                      title={`ย้ายไป${nextTeam === 'red' ? 'ทีมแดง' : 'ทีมน้ำเงิน'}`}
+                      className={`min-h-[36px] min-w-[36px] px-2 rounded-xl border disabled:opacity-50 inline-flex items-center justify-center shrink-0 transition-colors ${
+                        nextTeam === 'blue'
+                          ? 'border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/25 text-sky-300'
+                          : 'border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/25 text-rose-300'
+                      }`}
+                    >
+                      <ArrowLeftRight className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`kick-player-${p.id}`}
+                    disabled={isKicking}
+                    onClick={() => void handleKickLobbyPlayer(p.id)}
+                    aria-label={`นำ ${p.name} ออกจากห้อง`}
+                    title="นำผู้เล่นออกจากห้อง"
+                    className="min-h-[36px] min-w-[36px] px-2 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 inline-flex items-center justify-center shrink-0 transition-colors"
+                  >
+                    <UserX className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             );
           };
@@ -1229,14 +1312,21 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                     lastHostBatchWriteAtRef.current = Date.now();
                     const runStart = async () => {
                       let readyPlayers = playersDocs;
-                      if (
-                        roomState.mode === 'team' &&
-                        computeTeamRebalanceUpdates(playersDocs).length > 0
-                      ) {
-                        readyPlayers = await hostRebalanceTeamsInLobby({
-                          code: activeRoomCode,
-                          players: playersDocs,
-                        });
+                      if (roomState.mode === 'team') {
+                        if (
+                          teamArrangeMode === 'equalization' &&
+                          computeTeamRebalanceUpdates(playersDocs).length > 0
+                        ) {
+                          readyPlayers = await hostRebalanceTeamsInLobby({
+                            code: activeRoomCode,
+                            players: playersDocs,
+                          });
+                        } else if (computeMissingTeamAssignments(playersDocs).length > 0) {
+                          readyPlayers = await hostAssignMissingTeamsInLobby({
+                            code: activeRoomCode,
+                            players: playersDocs,
+                          });
+                        }
                       }
                       await hostStartOrAdvanceQuestion({
                         code: activeRoomCode,
@@ -1267,19 +1357,59 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <>
                   {/* Top Middle + Right: Shared Header + Two Team Waiting Panels */}
                   <div className="lg:col-span-9 flex flex-col gap-3 min-w-0">
-                    <div className="flex items-center justify-between gap-2 px-1 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 px-1 shrink-0">
                       <div className="flex items-center gap-2 min-w-0">
                         <Users className="w-4 h-4 text-indigo-400 shrink-0" />
                         <h2 className="text-base font-bold text-white truncate">
                           ผู้เล่นในห้องรอคอย
                         </h2>
                       </div>
-                      <span
-                        data-testid="host-player-count"
-                        className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
-                      >
-                        {roomState.totalPlayers} / {MAX_PLAYERS_PER_ROOM} คน
-                      </span>
+
+                      <div className="flex flex-wrap items-center gap-3 ml-auto">
+                        <div
+                          role="group"
+                          aria-label="โหมดจัดทีมผู้เล่น"
+                          data-testid="host-team-arrange-toggle"
+                          className="inline-flex items-center rounded-xl bg-slate-800 border border-slate-700 p-1 gap-1"
+                        >
+                          <button
+                            type="button"
+                            data-testid="team-mode-manual-btn"
+                            aria-pressed={teamArrangeMode === 'manual'}
+                            onClick={() => setTeamArrangeMode('manual')}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                              teamArrangeMode === 'manual'
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                            }`}
+                          >
+                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                            <span>Manual</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="team-mode-equalization-btn"
+                            aria-pressed={teamArrangeMode === 'equalization'}
+                            onClick={() => void handleSelectEqualizationMode()}
+                            disabled={equalizingTeams}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                              teamArrangeMode === 'equalization'
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                            }`}
+                          >
+                            <Scale className="w-3.5 h-3.5" />
+                            <span>Equalization</span>
+                          </button>
+                        </div>
+
+                        <span
+                          data-testid="host-player-count"
+                          className="font-mono tabular-nums text-xs font-bold text-indigo-300 shrink-0"
+                        >
+                          {roomState.totalPlayers} / {MAX_PLAYERS_PER_ROOM} คน
+                        </span>
+                      </div>
                     </div>
 
                     <div

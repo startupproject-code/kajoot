@@ -18,6 +18,7 @@ import { DEFAULT_POSE_ID, isValidPoseForAvatar } from '../shared/characterPoses'
 import {
   assignCorrectAnswerOrder,
   calculatePoints,
+  computeMissingTeamAssignments,
   computeTeamRebalanceUpdates,
   generateRoomCode,
   isValidRoomCode,
@@ -512,6 +513,81 @@ export async function hostRebalanceTeamsInLobby(params: {
   return updatedPlayers;
 }
 
+export async function hostAssignMissingTeamsInLobby(params: {
+  code: string;
+  players: FirestorePlayerDoc[];
+}): Promise<FirestorePlayerDoc[]> {
+  const updates = computeMissingTeamAssignments(params.players);
+  if (updates.length === 0) return params.players;
+
+  const updateMap = new Map(updates.map((u) => [u.id, u.team]));
+  const updatedPlayers = params.players.map((p) =>
+    updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id)! } : p
+  );
+  const ranked = rankPlayers(updatedPlayers);
+
+  const batch = writeBatch(db);
+  for (const u of updates) {
+    batch.update(doc(db, 'rooms', params.code, 'players', u.id), {
+      team: u.team,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  batch.update(doc(db, 'rooms', params.code), {
+    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    serverClock.beginWrite('room');
+    await batch.commit();
+    serverClock.finishWrite('room');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
+  }
+  return updatedPlayers;
+}
+
+export async function hostSetPlayerTeamInLobby(params: {
+  code: string;
+  playerId: string;
+  team: TeamId;
+  players: FirestorePlayerDoc[];
+}): Promise<void> {
+  if (!isValidTeamId(params.team)) return;
+  const target = params.players.find((p) => p.id === params.playerId);
+  if (!target || target.team === params.team) return;
+
+  const updatedPlayers = params.players.map((p) =>
+    p.id === params.playerId ? { ...p, team: params.team } : p
+  );
+  const ranked = rankPlayers(updatedPlayers);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'rooms', params.code, 'players', params.playerId), {
+    team: params.team,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'rooms', params.code), {
+    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    serverClock.beginWrite('room');
+    await batch.commit();
+    serverClock.finishWrite('room');
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `rooms/${params.code}/players/${params.playerId}`
+    );
+  }
+}
+
 export async function hostStartOrAdvanceQuestion(params: {
   code: string;
   quiz: QuizSet;
@@ -977,6 +1053,25 @@ export async function updateFirebasePlayerPose(params: {
     serverClock.beginWrite('player');
     await updateDoc(doc(db, 'rooms', params.code, 'players', params.uid), {
       poseId: safePoseId,
+      updatedAt: serverTimestamp(),
+    });
+    serverClock.finishWrite('player');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, playerPath);
+  }
+}
+
+export async function updateFirebasePlayerTeam(params: {
+  code: string;
+  uid: string;
+  team: TeamId;
+}): Promise<void> {
+  if (!isValidTeamId(params.team)) return;
+  const playerPath = `rooms/${params.code}/players/${params.uid}`;
+  try {
+    serverClock.beginWrite('player');
+    await updateDoc(doc(db, 'rooms', params.code, 'players', params.uid), {
+      team: params.team,
       updatedAt: serverTimestamp(),
     });
     serverClock.finishWrite('player');
