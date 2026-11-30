@@ -10,6 +10,7 @@ import {
 } from '../utils/showcaseLogic';
 import { PodiumStage } from './PodiumStage';
 import { TeamBadge, TeamBattleBoard } from './TeamBattleBoard';
+import { TeamWinnerShowcaseStage } from './TeamWinnerShowcaseStage';
 
 interface AwardShowcaseStageProps {
   quizTitle: string;
@@ -38,6 +39,9 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
   const frozenPlayersRef = useRef<PlayerPublic[]>(players);
   const queue = useMemo(() => buildShowcaseQueue(frozenPlayersRef.current), []);
 
+  const [stageStep, setStageStep] = useState<'TEAM_WINNER' | 'PODIUM'>(() =>
+    mode === 'team' && frozenPlayersRef.current.length > 0 ? 'TEAM_WINNER' : 'PODIUM'
+  );
   const [queueIndex, setQueueIndex] = useState<number>(-1);
   const [nameRevealed, setNameRevealed] = useState(false);
   const [currentSettled, setCurrentSettled] = useState(false);
@@ -80,7 +84,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
 
   // Initial empty-podium wait before announcing Rank 3 (or highest starting rank)
   useEffect(() => {
-    if (queue.length === 0 || queueIndex !== -1) return;
+    if (stageStep !== 'PODIUM' || queue.length === 0 || queueIndex !== -1) return;
     const timer = window.setTimeout(() => {
       setQueueIndex(0);
       setNameRevealed(false);
@@ -88,7 +92,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
       setNewlyRevealedPlace(null);
     }, SHOWCASE_TIMINGS.INITIAL_PODIUM_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [queue.length, queueIndex]);
+  }, [stageStep, queue.length, queueIndex]);
 
   // Preload showcase MP3s for instant cue timing
   useEffect(() => {
@@ -101,7 +105,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
 
   // Per-rank suspense sequence synchronized with audio buildup + muted/autoplay wall-clock fallback
   useEffect(() => {
-    if (queueIndex < 0 || queueIndex >= queue.length) return;
+    if (stageStep !== 'PODIUM' || queueIndex < 0 || queueIndex >= queue.length) return;
     const entry = queue[queueIndex];
 
     let cancelled = false;
@@ -183,7 +187,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
         audio.pause();
       }
     };
-  }, [queue, queueIndex]);
+  }, [stageStep, queue, queueIndex]);
 
   const currentEntry = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
   const isAnnouncementActive = Boolean(currentEntry && !currentSettled);
@@ -224,18 +228,39 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="showcase-skip-btn"
-          onClick={finishShowcase}
-          className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
-        >
-          <FastForward className="w-4 h-4" />
-          <span>ข้ามไปหน้าสรุปผล</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {stageStep === 'TEAM_WINNER' && (
+            <button
+              type="button"
+              data-testid="showcase-next-podium-btn"
+              onClick={() => setStageStep('PODIUM')}
+              className="min-h-[40px] px-3.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <span>ประกาศอันดับ 1–3 ต่อ</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="showcase-skip-btn"
+            onClick={finishShowcase}
+            className="min-h-[40px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <FastForward className="w-4 h-4" />
+            <span>ข้ามไปหน้าสรุปผล</span>
+          </button>
+        </div>
       </div>
 
-      {/* Centered Spotlight Podium Stage */}
+      {/* Stage 1 (Team Battle only): Team Winner Bar Chart Reveal -> Stage 2: Individual Top 3 Podium */}
+      {stageStep === 'TEAM_WINNER' ? (
+        <div className="w-full max-w-3xl mx-auto">
+          <TeamWinnerShowcaseStage
+            players={frozenPlayersRef.current}
+            muted={muted}
+            onComplete={() => setStageStep('PODIUM')}
+          />
+        </div>
+      ) : (
       <div className="w-full max-w-3xl mx-auto space-y-4">
         <PodiumStage
           players={frozenPlayersRef.current}
@@ -319,6 +344,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
           )
         )}
       </div>
+      )}
     </main>
   );
 };

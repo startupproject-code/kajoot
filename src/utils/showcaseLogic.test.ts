@@ -5,8 +5,11 @@ import { PlayerPublic } from '../shared/types';
 import {
   SHOWCASE_AUDIO,
   SHOWCASE_TIMINGS,
+  TEAM_SHOWCASE_ASSETS,
+  TEAM_SHOWCASE_TIMINGS,
   buildShowcaseQueue,
   buildShowcaseTeamSummary,
+  computeTeamBarChartState,
   getPlacedPlacesForStep,
   getShowcaseAudioForPlace,
 } from './showcaseLogic';
@@ -120,5 +123,39 @@ describe('showcaseLogic', () => {
     assert.equal(tied.mvp?.id, 'p_1');
     assert.equal(SHOWCASE_TIMINGS.RANK_1_CELEBRATION_MS, 3800);
   });
+
+  it('verifies team winner showcase assets exist on disk and bar chart state animates smoothly from 0 to total', () => {
+    for (const assetPath of Object.values(TEAM_SHOWCASE_ASSETS)) {
+      assert.equal(fs.existsSync(`public${assetPath}`), true, `Missing asset: public${assetPath}`);
+    }
+
+    const start = computeTeamBarChartState({ redScore: 5000, blueScore: 2500, progress: 0 });
+    assert.equal(start.redDisplayScore, 0);
+    assert.equal(start.blueDisplayScore, 0);
+    assert.equal(start.redHeightPercent, 0);
+    assert.equal(start.blueHeightPercent, 0);
+    assert.equal(start.settled, false);
+    assert.equal(start.winner, 'red');
+
+    const mid = computeTeamBarChartState({ redScore: 5000, blueScore: 2500, progress: 0.5 });
+    assert.equal(mid.settled, false);
+    assert.equal(mid.redDisplayScore, 4375);
+    assert.equal(mid.blueDisplayScore, 2188);
+    assert.ok(mid.redHeightPercent > mid.blueHeightPercent);
+
+    const end = computeTeamBarChartState({ redScore: 5000, blueScore: 2500, progress: 1 });
+    assert.equal(end.settled, true);
+    assert.equal(end.redDisplayScore, 5000);
+    assert.equal(end.blueDisplayScore, 2500);
+    assert.equal(end.redHeightPercent, TEAM_SHOWCASE_TIMINGS.MAX_BAR_HEIGHT_PERCENT);
+    assert.equal(end.blueHeightPercent, TEAM_SHOWCASE_TIMINGS.MAX_BAR_HEIGHT_PERCENT / 2);
+
+    const zeroZero = computeTeamBarChartState({ redScore: 0, blueScore: 0, progress: 1 });
+    assert.equal(zeroZero.settled, true);
+    assert.equal(zeroZero.winner, 'tie');
+    assert.equal(zeroZero.redHeightPercent, 0);
+    assert.equal(zeroZero.blueHeightPercent, 0);
+  });
 });
+
 

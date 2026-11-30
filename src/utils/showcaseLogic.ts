@@ -85,3 +85,71 @@ export function getPlacedPlacesForStep(
 export function buildShowcaseTeamSummary(players: PlayerPublic[]): TeamStandingsSummary {
   return computeTeamStandings(players);
 }
+
+export const TEAM_SHOWCASE_ASSETS = {
+  background: '/assets/scenes/team_winner_bg.webp',
+  red1: '/assets/scenes/team_red_1.webp',
+  red2: '/assets/scenes/team_red_2.webp',
+  blue1: '/assets/scenes/team_blue_1.webp',
+  blue2: '/assets/scenes/team_blue_2.webp',
+} as const;
+
+export const TEAM_SHOWCASE_TIMINGS = {
+  INITIAL_WAIT_MS: 450,
+  BAR_ANIMATION_MS: 3000,
+  CELEBRATION_HOLD_MS: 4500,
+  MAX_BAR_HEIGHT_PERCENT: 86,
+} as const;
+
+export interface TeamBarChartState {
+  progress: number;
+  easedProgress: number;
+  redDisplayScore: number;
+  blueDisplayScore: number;
+  redHeightPercent: number;
+  blueHeightPercent: number;
+  settled: boolean;
+  winner: 'red' | 'blue' | 'tie';
+}
+
+export function computeTeamBarChartState({
+  redScore,
+  blueScore,
+  progress,
+  maxBarPercent = TEAM_SHOWCASE_TIMINGS.MAX_BAR_HEIGHT_PERCENT,
+}: {
+  redScore: number;
+  blueScore: number;
+  progress: number;
+  maxBarPercent?: number;
+}): TeamBarChartState {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const eased = 1 - Math.pow(1 - clamped, 3);
+  const safeRed = Math.max(0, redScore);
+  const safeBlue = Math.max(0, blueScore);
+  const maxScore = Math.max(safeRed, safeBlue);
+
+  const settled = clamped >= 1;
+  const redDisplayScore = settled ? safeRed : Math.round(safeRed * eased);
+  const blueDisplayScore = settled ? safeBlue : Math.round(safeBlue * eased);
+
+  const redHeightPercent =
+    maxScore > 0 ? Number((((safeRed / maxScore) * maxBarPercent) * eased).toFixed(2)) : 0;
+  const blueHeightPercent =
+    maxScore > 0 ? Number((((safeBlue / maxScore) * maxBarPercent) * eased).toFixed(2)) : 0;
+
+  const winner: 'red' | 'blue' | 'tie' =
+    safeRed > safeBlue ? 'red' : safeBlue > safeRed ? 'blue' : 'tie';
+
+  return {
+    progress: clamped,
+    easedProgress: eased,
+    redDisplayScore,
+    blueDisplayScore,
+    redHeightPercent,
+    blueHeightPercent,
+    settled,
+    winner,
+  };
+}
+
