@@ -74,11 +74,6 @@ const PoseCard: React.FC<PoseCardProps> = React.memo(({
             <TeamBadge team={player.team} compact />
           </div>
         )}
-        {poseMeta.id !== 'default' && (
-          <div className="text-[11px] font-medium text-indigo-300 truncate">
-            {poseMeta.label}
-          </div>
-        )}
       </div>
     </article>
   );

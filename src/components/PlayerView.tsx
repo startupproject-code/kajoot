@@ -66,6 +66,7 @@ interface PlayerViewProps {
 type JoinStep = 'ENTER_CODE' | 'SETUP_PROFILE' | 'IN_ROOM';
 
 const POSE_UPDATE_COOLDOWN_MS = 3000;
+const TEAM_UPDATE_COOLDOWN_MS = 5000;
 
 export const PlayerView: React.FC<PlayerViewProps> = ({
   initialRoomCode = '',
@@ -83,6 +84,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [updatingPose, setUpdatingPose] = useState(false);
   const [updatingTeam, setUpdatingTeam] = useState(false);
   const [poseCooldownRemainingMs, setPoseCooldownRemainingMs] = useState(0);
+  const [teamCooldownRemainingMs, setTeamCooldownRemainingMs] = useState(0);
 
   const [roomDoc, setRoomDoc] = useState<FirestoreRoomDoc | null>(null);
   const [selfPlayerDoc, setSelfPlayerDoc] = useState<FirestorePlayerDoc | null>(null);
@@ -102,6 +104,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const lastDisconnectSentAtRef = useRef(0);
   const lastPoseWriteAtRef = useRef(0);
   const poseCooldownUntilRef = useRef(0);
+  const lastTeamWriteAtRef = useRef(0);
+  const teamCooldownUntilRef = useRef(0);
   const lastSoundSecRef = useRef<number | null>(null);
   const lastPhaseRef = useRef<string | null>(null);
   const lastQuestionIdxRef = useRef<number>(-1);
@@ -326,6 +330,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => window.clearInterval(timer);
   }, [isPoseCooldownActive]);
 
+  // 5s team change cooldown ticker to prevent spamming Firestore writes
+  const isTeamCooldownActive = teamCooldownRemainingMs > 0;
+  useEffect(() => {
+    if (!isTeamCooldownActive) return;
+    const timer = window.setInterval(() => {
+      const remaining = Math.max(0, teamCooldownUntilRef.current - Date.now());
+      setTeamCooldownRemainingMs(remaining);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [isTeamCooldownActive]);
+
   const roomState = useMemo(() => {
     if (!roomDoc) return null;
     return roomDocToPublicState(roomDoc, nowMs);
@@ -443,8 +458,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const handleTeamChange = async (nextTeam: TeamId) => {
     if (!roomDoc?.code || roomDoc.phase !== 'LOBBY' || roomDoc.mode !== 'team') return;
     const currentTeam = selfPlayerDoc?.team;
-    if (nextTeam === currentTeam || updatingTeam) return;
+    if (nextTeam === currentTeam) return;
 
+    const now = Date.now();
+    if (updatingTeam || now - lastTeamWriteAtRef.current < TEAM_UPDATE_COOLDOWN_MS) {
+      return;
+    }
+
+    lastTeamWriteAtRef.current = now;
+    teamCooldownUntilRef.current = now + TEAM_UPDATE_COOLDOWN_MS;
+    setTeamCooldownRemainingMs(TEAM_UPDATE_COOLDOWN_MS);
     setErrorMsg(null);
     setUpdatingTeam(true);
     try {
@@ -863,6 +886,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 <div
                   className="pt-1 space-y-1.5 text-left"
                   data-testid="player-team-selector"
+                  data-cooldown={isTeamCooldownActive ? 'true' : 'false'}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="block text-xs font-bold text-slate-300">
@@ -883,9 +907,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                           type="button"
                           data-testid={`player-select-team-${teamOption}`}
                           aria-pressed={isSelected}
-                          disabled={updatingTeam || !me}
+                          disabled={updatingTeam || isTeamCooldownActive || !me}
                           onClick={() => void handleTeamChange(teamOption)}
-                          className={`min-h-[44px] px-3 py-2 rounded-xl border text-sm font-bold inline-flex items-center justify-between gap-2 transition-all disabled:opacity-60 ${
+                          className={`min-h-[44px] px-3 py-2 rounded-xl border text-sm font-bold inline-flex items-center justify-between gap-2 transition-all disabled:opacity-65 disabled:cursor-not-allowed ${
                             isSelected
                               ? isRed
                                 ? 'bg-rose-600/30 border-rose-400 text-white ring-2 ring-rose-400/50'
@@ -909,6 +933,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         </button>
                       );
                     })}
+                  </div>
+                  <div className="min-h-[18px]">
+                    {isTeamCooldownActive && (
+                      <p
+                        data-testid="player-team-cooldown-hint"
+                        className="text-xs text-indigo-300 tabular-nums"
+                      >
+                        รอ {(teamCooldownRemainingMs / 1000).toFixed(1)} วินาที ก่อนเปลี่ยนทีมอีกครั้ง
+                      </p>
+                    )}
                   </div>
                 </div>
               )}

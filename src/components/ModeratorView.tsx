@@ -59,7 +59,6 @@ import {
   syncHostRoomStats,
 } from '../firebase/firebaseQuizService';
 import { DEFAULT_QUIZ, SAMPLE_CSV_TEMPLATE } from '../shared/defaultQuiz';
-import { resolvePlayerPoseImage } from '../shared/characterPoses';
 import {
   computeMissingTeamAssignments,
   computeTeamRebalanceUpdates,
@@ -1189,7 +1188,6 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
             : [];
 
           const renderLobbyPlayerRow = (p: (typeof roomState.players)[number]) => {
-            const poseMeta = resolvePlayerPoseImage(p.avatarId, p.poseId);
             const isKicking = kickingPlayerId === p.id;
             const isSwapping = swappingPlayerId === p.id;
             const currentTeam = p.team === 'blue' ? 'blue' : 'red';
@@ -1216,11 +1214,6 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                       </span>
                       {isTeamMode && <TeamBadge team={p.team} compact />}
                     </div>
-                    {poseMeta.id !== 'default' && (
-                      <div className="text-[11px] text-indigo-300 truncate">
-                        {poseMeta.label}
-                      </div>
-                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
