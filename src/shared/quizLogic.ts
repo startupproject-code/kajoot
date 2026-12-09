@@ -1,16 +1,4 @@
-import {
-  AnswerIndex,
-  AvatarId,
-  AVATARS,
-  DEFAULT_TEAM_NAMES,
-  MAX_TEAM_NAME_LEN,
-  PlayerPublic,
-  QuizQuestion,
-  RoomMode,
-  TeamId,
-  TeamNames,
-  TeamScoringMethod,
-} from './types';
+import { AnswerIndex, AvatarId, AVATARS, PlayerPublic, QuizQuestion, RoomMode, TeamId } from './types';
 
 export function generateRoomCode(existingCodes: Set<string>): string {
   if (existingCodes.size >= 9000) {
@@ -112,23 +100,6 @@ export function isValidTeamId(team: unknown): team is TeamId {
   return team === 'red' || team === 'blue';
 }
 
-export function resolveTeamScoringMethod(method: unknown): TeamScoringMethod {
-  return method === 'average' ? 'average' : 'total';
-}
-
-export function sanitizeTeamNameInput(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string') return fallback;
-  const trimmed = raw.trim().slice(0, MAX_TEAM_NAME_LEN);
-  return trimmed.length > 0 ? trimmed : fallback;
-}
-
-export function resolveTeamNames(teamNames?: Partial<TeamNames> | null): TeamNames {
-  return {
-    red: sanitizeTeamNameInput(teamNames?.red, DEFAULT_TEAM_NAMES.red),
-    blue: sanitizeTeamNameInput(teamNames?.blue, DEFAULT_TEAM_NAMES.blue),
-  };
-}
-
 export function pickBalancedTeam(players: Array<{ team?: TeamId | null }>): TeamId {
   let redCount = 0;
   let blueCount = 0;
@@ -222,14 +193,11 @@ export interface TeamStanding {
   team: TeamId;
   label: string;
   totalScore: number;
-  averageScore: number;
-  displayScore: number;
   memberCount: number;
   correctCount: number;
 }
 
 export interface TeamStandingsSummary {
-  scoringMethod: TeamScoringMethod;
   red: TeamStanding;
   blue: TeamStanding;
   winner: TeamId | 'tie';
@@ -237,16 +205,7 @@ export interface TeamStandingsSummary {
   mvp: PlayerPublic | null;
 }
 
-export function computeTeamStandings(
-  players: PlayerPublic[],
-  options?: {
-    scoringMethod?: TeamScoringMethod;
-    teamNames?: Partial<TeamNames> | null;
-  }
-): TeamStandingsSummary {
-  const scoringMethod = resolveTeamScoringMethod(options?.scoringMethod);
-  const names = resolveTeamNames(options?.teamNames);
-
+export function computeTeamStandings(players: PlayerPublic[]): TeamStandingsSummary {
   let redScore = 0;
   let redMembers = 0;
   let redCorrect = 0;
@@ -270,36 +229,26 @@ export function computeTeamStandings(
     }
   }
 
-  const redAverage = redMembers > 0 ? Math.round(redScore / redMembers) : 0;
-  const blueAverage = blueMembers > 0 ? Math.round(blueScore / blueMembers) : 0;
-  const redDisplay = scoringMethod === 'average' ? redAverage : redScore;
-  const blueDisplay = scoringMethod === 'average' ? blueAverage : blueScore;
-
   const winner: TeamId | 'tie' =
-    redDisplay > blueDisplay ? 'red' : blueDisplay > redDisplay ? 'blue' : 'tie';
+    redScore > blueScore ? 'red' : blueScore > redScore ? 'blue' : 'tie';
 
   return {
-    scoringMethod,
     red: {
       team: 'red',
-      label: names.red,
+      label: TEAM_META.red.label,
       totalScore: redScore,
-      averageScore: redAverage,
-      displayScore: redDisplay,
       memberCount: redMembers,
       correctCount: redCorrect,
     },
     blue: {
       team: 'blue',
-      label: names.blue,
+      label: TEAM_META.blue.label,
       totalScore: blueScore,
-      averageScore: blueAverage,
-      displayScore: blueDisplay,
       memberCount: blueMembers,
       correctCount: blueCorrect,
     },
     winner,
-    scoreDiff: Math.abs(redDisplay - blueDisplay),
+    scoreDiff: Math.abs(redScore - blueScore),
     mvp,
   };
 }
@@ -512,15 +461,9 @@ export function exportResultsToCsv(
   players: PlayerPublic[],
   quizTitle: string,
   totalQuestions: number,
-  mode: RoomMode = 'single',
-  options?: {
-    teamNames?: Partial<TeamNames> | null;
-    teamScoringMethod?: TeamScoringMethod;
-  }
+  mode: RoomMode = 'single'
 ): string {
   const isTeam = mode === 'team';
-  const resolvedNames = resolveTeamNames(options?.teamNames);
-  const scoringMethod = resolveTeamScoringMethod(options?.teamScoringMethod);
   const header = isTeam
     ? ['อันดับ', 'ชื่อผู้เล่น', 'ทีม', 'ตัวละคร', 'คะแนนรวม', 'ตอบถูก', 'จำนวนข้อทั้งหมด', 'ความแม่นยำ (%)']
     : ['อันดับ', 'ชื่อผู้เล่น', 'ตัวละคร', 'คะแนนรวม', 'ตอบถูก', 'จำนวนข้อทั้งหมด', 'ความแม่นยำ (%)'];
@@ -532,7 +475,7 @@ export function exportResultsToCsv(
   for (const p of players) {
     const accuracy = totalQuestions > 0 ? Math.round((p.correctCount / totalQuestions) * 100) : 0;
     const avatarName = AVATARS.find((a) => a.id === p.avatarId)?.name ?? p.avatarId;
-    const teamLabel = isValidTeamId(p.team) ? resolvedNames[p.team] : '-';
+    const teamLabel = isValidTeamId(p.team) ? TEAM_META[p.team].label : '-';
     lines.push(
       (isTeam
         ? [
@@ -559,15 +502,9 @@ export function exportResultsToCsv(
   }
 
   if (isTeam) {
-    const summary = computeTeamStandings(players, {
-      scoringMethod,
-      teamNames: resolvedNames,
-    });
-    const ruleLabel = scoringMethod === 'average' ? 'สรุปคะแนนทีม (คะแนนเฉลี่ย/คน)' : 'สรุปคะแนนทีม (คะแนนรวม)';
+    const summary = computeTeamStandings(players);
     lines.push('');
-    lines.push(
-      `${escapeCsvCell(ruleLabel)},${escapeCsvCell(resolvedNames.red)},${escapeCsvCell(summary.red.displayScore)},${escapeCsvCell(resolvedNames.blue)},${escapeCsvCell(summary.blue.displayScore)}`
-    );
+    lines.push(`${escapeCsvCell('สรุปคะแนนทีม')},${escapeCsvCell(TEAM_META.red.label)},${escapeCsvCell(summary.red.totalScore)},${escapeCsvCell(TEAM_META.blue.label)},${escapeCsvCell(summary.blue.totalScore)}`);
   }
 
   return '\uFEFF' + lines.join('\n');
@@ -590,11 +527,11 @@ export function sanitizeSafeMediaUrl(
   }
 
   if (kind === 'image' && SAFE_IMAGE_DATA_URL_RE.test(trimmed)) {
-    return trimmed.replace(/^data:image\/([a-zA-Z]+);base64,/i, (_, ext: string) => `data:image/${ext.toLowerCase()};base64,`);
+    return trimmed;
   }
 
   if (kind === 'video' && SAFE_VIDEO_DATA_URL_RE.test(trimmed)) {
-    return trimmed.replace(/^data:video\/([a-zA-Z]+);base64,/i, (_, ext: string) => `data:video/${ext.toLowerCase()};base64,`);
+    return trimmed;
   }
 
   try {

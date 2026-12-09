@@ -5,14 +5,13 @@ import {
   PODIUM_STAGE_IMAGE,
   resolvePodiumCharacterAsset,
 } from '../shared/podiumAssets';
-import { AVATARS, PlayerPublic, RoomMode, TeamNames } from '../shared/types';
+import { AVATARS, PlayerPublic, RoomMode } from '../shared/types';
 import { FireworksOverlay } from './FireworksOverlay';
 import { TeamBadge } from './TeamBattleBoard';
 
 interface PodiumStageProps {
   players: PlayerPublic[];
   mode?: RoomMode;
-  teamNames?: Partial<TeamNames> | null;
   fireworksBurstKey?: number;
   darkSurface?: boolean;
   visiblePlaces?: Array<1 | 2 | 3>;
@@ -69,7 +68,6 @@ const PEDESTAL_SLOTS: PedestalSlotConfig[] = [
 export const PodiumStage: React.FC<PodiumStageProps> = ({
   players,
   mode = 'single',
-  teamNames,
   fireworksBurstKey = 0,
   darkSurface = true,
   visiblePlaces,
@@ -224,7 +222,7 @@ export const PodiumStage: React.FC<PodiumStageProps> = ({
                 </div>
                 {mode === 'team' && player.team ? (
                   <div className="flex justify-center my-0.5">
-                    <TeamBadge team={player.team} teamNames={teamNames} compact />
+                    <TeamBadge team={player.team} compact />
                   </div>
                 ) : (
                   <div className="hidden sm:block text-[10px] text-slate-400 truncate">

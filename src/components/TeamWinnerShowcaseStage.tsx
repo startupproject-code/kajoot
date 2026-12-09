@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Crown, Swords, Trophy } from 'lucide-react';
 import { FIREWORKS_DURATION_MS } from '../shared/podiumAssets';
-import { PlayerPublic, TeamNames, TeamScoringMethod } from '../shared/types';
+import { PlayerPublic } from '../shared/types';
 import {
   TEAM_SHOWCASE_ASSETS,
   TEAM_SHOWCASE_TIMINGS,
@@ -14,22 +14,15 @@ import { FireworksOverlay } from './FireworksOverlay';
 interface TeamWinnerShowcaseStageProps {
   players: PlayerPublic[];
   muted: boolean;
-  scoringMethod?: TeamScoringMethod;
-  teamNames?: Partial<TeamNames> | null;
   onComplete: () => void;
 }
 
 export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = ({
   players,
   muted,
-  scoringMethod = 'total',
-  teamNames,
   onComplete,
 }) => {
-  const summary = useMemo(
-    () => buildShowcaseTeamSummary(players, { scoringMethod, teamNames }),
-    [players, scoringMethod, teamNames]
-  );
+  const summary = useMemo(() => buildShowcaseTeamSummary(players), [players]);
   const [progress, setProgress] = useState(0);
   const [fireworksBurstKey, setFireworksBurstKey] = useState(0);
 
@@ -43,14 +36,10 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
     let cancelled = false;
     let rafId = 0;
     let nextStepTimer = 0;
-    let stopBuildup: (() => void) | null = null;
 
     const startDelayTimer = window.setTimeout(() => {
       if (cancelled) return;
       const animStart = performance.now();
-      if (!mutedRef.current) {
-        stopBuildup = soundFx.startTeamScoreBuildup(TEAM_SHOWCASE_TIMINGS.BAR_ANIMATION_MS);
-      }
 
       const step = () => {
         if (cancelled) return;
@@ -59,10 +48,6 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
         setProgress(nextProgress);
 
         if (nextProgress >= 1) {
-          if (stopBuildup) {
-            stopBuildup();
-            stopBuildup = null;
-          }
           if (!fanfarePlayedRef.current) {
             fanfarePlayedRef.current = true;
             setFireworksBurstKey((k) => k + 1);
@@ -90,24 +75,19 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
       window.clearTimeout(startDelayTimer);
       window.cancelAnimationFrame(rafId);
       if (nextStepTimer) window.clearTimeout(nextStepTimer);
-      if (stopBuildup) {
-        stopBuildup();
-        stopBuildup = null;
-      }
     };
   }, []);
 
   const chartState = useMemo(
     () =>
       computeTeamBarChartState({
-        redScore: summary.red.displayScore,
-        blueScore: summary.blue.displayScore,
+        redScore: summary.red.totalScore,
+        blueScore: summary.blue.totalScore,
         progress,
       }),
-    [summary.red.displayScore, summary.blue.displayScore, progress]
+    [summary.red.totalScore, summary.blue.totalScore, progress]
   );
 
-  const isAverage = summary.scoringMethod === 'average';
   const redWon = chartState.settled && chartState.winner === 'red';
   const blueWon = chartState.settled && chartState.winner === 'blue';
   const isTie = chartState.settled && chartState.winner === 'tie';
@@ -120,13 +100,12 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
       data-testid="team-winner-showcase-stage"
       data-settled={chartState.settled ? 'true' : 'false'}
       data-winner={chartState.winner}
-      data-scoring-method={summary.scoringMethod}
       className="rounded-3xl bg-slate-800/60 border border-slate-700/80 p-4 sm:p-6 space-y-4"
     >
-      <div className="flex flex-wrap items-center justify-center gap-2.5">
+      <div className="flex items-center justify-center gap-2.5">
         <Swords className="w-6 h-6 text-amber-400 shrink-0" />
         <h3 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-          ประกาศผล{isAverage ? 'คะแนนเฉลี่ยต่อคน' : 'คะแนนรวม'} Team Battle
+          ประกาศผลคะแนนรวม Team Battle
         </h3>
       </div>
 
@@ -154,10 +133,7 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
               className="inline-flex items-center gap-2 rounded-full border border-slate-600/80 bg-slate-950/80 backdrop-blur-md px-4 py-1.5 text-xs sm:text-base font-bold text-slate-200 shadow-lg"
             >
               <span className="w-2.5 h-2.5 rounded-full bg-rose-400 animate-pulse" />
-              <span>
-                กำลังนับ{isAverage ? 'คะแนนเฉลี่ยต่อคน' : 'คะแนนรวม'} {summary.red.label} VS{' '}
-                {summary.blue.label}...
-              </span>
+              <span>กำลังนับคะแนนรวมทีมแดง VS ทีมน้ำเงิน...</span>
               <span className="w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse" />
             </div>
           ) : (
@@ -177,10 +153,8 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
                 <Trophy className="w-4 h-4 text-amber-300" />
                 <span>
                   {isTie
-                    ? `${isAverage ? 'คะแนนเฉลี่ย' : 'คะแนนรวม'}เท่ากันพอดี!`
-                    : `นำห่าง +${summary.scoreDiff.toLocaleString()} ${
-                        isAverage ? 'คะแนน/คน' : 'คะแนน'
-                      }`}
+                    ? 'คะแนนรวมเท่ากันพอดี!'
+                    : `นำห่าง +${summary.scoreDiff.toLocaleString()} คะแนน`}
                 </span>
               </div>
               <div
@@ -192,11 +166,7 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
                     : 'text-amber-300 drop-shadow-[0_4px_24px_rgba(251,191,36,0.6)]'
                 }`}
               >
-                {redWon
-                  ? `${summary.red.label}คว้าชัยชนะ!`
-                  : blueWon
-                  ? `${summary.blue.label}คว้าชัยชนะ!`
-                  : 'เสมอกันสุดมันส์!'}
+                {redWon ? 'ทีมแดงคว้าชัยชนะ!' : blueWon ? 'ทีมน้ำเงินคว้าชัยชนะ!' : 'เสมอกันสุดมันส์!'}
               </div>
             </div>
           )}
@@ -219,7 +189,7 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
             <div className="absolute -bottom-1.5 w-[72%] h-3 rounded-full bg-black/65 blur-[4px]" />
             <img
               src={TEAM_SHOWCASE_ASSETS.red2}
-              alt={`สมาชิกเชียร์ ${summary.red.label} 2`}
+              alt="สมาชิกเชียร์ทีมแดง 2"
               decoding="async"
               draggable={false}
               className="relative h-full w-auto max-w-none object-contain -rotate-2 brightness-95 drop-shadow-[0_12px_18px_rgba(0,0,0,0.65)]"
@@ -236,7 +206,7 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
             <div className="absolute -bottom-1 w-[82%] h-3.5 rounded-full bg-black/75 blur-[5px]" />
             <img
               src={TEAM_SHOWCASE_ASSETS.red1}
-              alt={`สมาชิกเชียร์ ${summary.red.label} 1`}
+              alt="สมาชิกเชียร์ทีมแดง 1"
               decoding="async"
               draggable={false}
               className="relative h-full w-auto max-w-none object-contain brightness-105 drop-shadow-[0_16px_24px_rgba(0,0,0,0.75)]"
@@ -261,7 +231,7 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
             <div className="absolute -bottom-1.5 w-[72%] h-3 rounded-full bg-black/65 blur-[4px]" />
             <img
               src={TEAM_SHOWCASE_ASSETS.blue2}
-              alt={`สมาชิกเชียร์ ${summary.blue.label} 2`}
+              alt="สมาชิกเชียร์ทีมน้ำเงิน 2"
               decoding="async"
               draggable={false}
               className="relative h-full w-auto max-w-none object-contain rotate-2 brightness-95 drop-shadow-[0_12px_18px_rgba(0,0,0,0.65)]"
@@ -278,7 +248,7 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
             <div className="absolute -bottom-1 w-[74%] h-3.5 rounded-full bg-black/75 blur-[5px]" />
             <img
               src={TEAM_SHOWCASE_ASSETS.blue1}
-              alt={`สมาชิกเชียร์ ${summary.blue.label} 1`}
+              alt="สมาชิกเชียร์ทีมน้ำเงิน 1"
               decoding="async"
               draggable={false}
               className="relative h-full w-auto max-w-none object-contain brightness-105 drop-shadow-[0_16px_24px_rgba(0,0,0,0.75)]"
@@ -395,21 +365,19 @@ export const TeamWinnerShowcaseStage: React.FC<TeamWinnerShowcaseStageProps> = (
         <div className="pointer-events-none absolute left-[24%] right-[24%] bottom-[2.5%] z-30 flex items-center justify-between gap-2">
           <div className="w-[40%] rounded-xl border border-rose-500/50 bg-slate-950/90 backdrop-blur-sm px-2.5 py-1.5 text-center shadow-lg">
             <div className="text-xs sm:text-base font-extrabold text-rose-300 truncate">
-              {summary.red.label}
+              ทีมแดง
             </div>
-            <div className="text-[11px] sm:text-xs text-slate-400 truncate">
+            <div className="text-[11px] sm:text-xs text-slate-400">
               {summary.red.memberCount} คน
-              {isAverage ? ` · รวม ${summary.red.totalScore.toLocaleString()}` : ''}
             </div>
           </div>
 
           <div className="w-[40%] rounded-xl border border-sky-500/50 bg-slate-950/90 backdrop-blur-sm px-2.5 py-1.5 text-center shadow-lg">
             <div className="text-xs sm:text-base font-extrabold text-sky-300 truncate">
-              {summary.blue.label}
+              ทีมน้ำเงิน
             </div>
-            <div className="text-[11px] sm:text-xs text-slate-400 truncate">
+            <div className="text-[11px] sm:text-xs text-slate-400">
               {summary.blue.memberCount} คน
-              {isAverage ? ` · รวม ${summary.blue.totalScore.toLocaleString()}` : ''}
             </div>
           </div>
         </div>

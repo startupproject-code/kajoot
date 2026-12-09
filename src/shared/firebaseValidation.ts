@@ -1,28 +1,17 @@
 import { isValidPoseForAvatar } from './characterPoses';
-import {
-  isValidAvatarId,
-  isValidRoomCode,
-  resolveTeamNames,
-  resolveTeamScoringMethod,
-  sanitizeSafeMediaUrl,
-} from './quizLogic';
+import { isValidAvatarId, isValidRoomCode, sanitizeSafeMediaUrl } from './quizLogic';
 import {
   AnswerIndex,
   AvatarId,
   MatchHistoryPlayerSummary,
   MatchHistoryRecord,
   MAX_PLAYERS_PER_ROOM,
-  MAX_TEAM_NAME_LEN,
   PublicQuestionView,
   QuizSet,
   REACTION_EMOJIS,
   ReactionEmoji,
   RoomPhase,
-  TeamNames,
-  TeamScoringMethod,
 } from './types';
-
-export { MAX_TEAM_NAME_LEN };
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const FIREBASE_ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
@@ -39,85 +28,12 @@ export const MAX_POSE_ID_LEN = 32;
 export const MAX_ANSWER_ID_LEN = 140;
 export const MAX_REACTION_SEQ = 1_000_000;
 
-export function getUtf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-export function truncateUtf8Bytes(value: string, maxBytes: number): string {
-  if (maxBytes <= 0 || !value) return '';
-  let bytes = 0;
-  let endIndex = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    let charBytes = 3;
-    let step = 1;
-    if (code < 0x80) {
-      charBytes = 1;
-    } else if (code < 0x800) {
-      charBytes = 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        charBytes = 4;
-        step = 2;
-      }
-    }
-    if (bytes + charBytes > maxBytes) {
-      break;
-    }
-    bytes += charBytes;
-    endIndex = i + step;
-    if (step === 2) {
-      i += 1;
-    }
-  }
-  return value.slice(0, endIndex);
-}
-
 export function isValidFirebaseId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= MAX_FIREBASE_ID_LEN && FIREBASE_ID_PATTERN.test(id);
 }
 
 export function sanitizePlayerName(name: string): string {
   return name.trim().slice(0, MAX_PLAYER_NAME_LEN);
-}
-
-export function sanitizeTeamNames(names?: Partial<TeamNames> | null): TeamNames {
-  return resolveTeamNames(names);
-}
-
-export function isValidTeamNamesPayload(names: unknown): names is TeamNames {
-  if (!names || typeof names !== 'object' || Array.isArray(names)) return false;
-  const keys = Object.keys(names);
-  if (keys.length !== 2 || !keys.includes('red') || !keys.includes('blue')) return false;
-  const record = names as Record<string, unknown>;
-  return (
-    typeof record.red === 'string' &&
-    record.red.length >= 1 &&
-    record.red.length <= MAX_TEAM_NAME_LEN &&
-    typeof record.blue === 'string' &&
-    record.blue.length >= 1 &&
-    record.blue.length <= MAX_TEAM_NAME_LEN
-  );
 }
 
 export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
@@ -127,10 +43,7 @@ export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
       const cleanId = isValidFirebaseId(q.id) ? q.id : `q_${idx + 1}`;
       const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
       const imageUrl = rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN ? rawImg : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
-      const videoUrl = truncateUtf8Bytes(
-        sanitizeSafeMediaUrl(q.videoUrl, 'video'),
-        MAX_MEDIA_URL_LEN
-      );
+      const videoUrl = sanitizeSafeMediaUrl(q.videoUrl, 'video').slice(0, MAX_MEDIA_URL_LEN);
 
       return {
         id: cleanId,
@@ -169,30 +82,21 @@ export function buildPublicQuestionPayload(
 ): PublicQuestionView {
   const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
   const imageUrl = rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN ? rawImg : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
-  const videoUrl = truncateUtf8Bytes(
-    sanitizeSafeMediaUrl(q.videoUrl, 'video'),
-    MAX_MEDIA_URL_LEN
-  );
+  const videoUrl = sanitizeSafeMediaUrl(q.videoUrl, 'video').slice(0, MAX_MEDIA_URL_LEN);
 
   return {
     id: isValidFirebaseId(q.id) ? q.id : `q_${Date.now().toString(36)}`,
-    text: (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN) || 'คำถาม',
+    text: q.text.trim().slice(0, MAX_QUESTION_TEXT_LEN),
     options: [
-      (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก A',
-      (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก B',
-      (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก C',
-      (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
+      q.options[0].trim().slice(0, MAX_OPTION_TEXT_LEN),
+      q.options[1].trim().slice(0, MAX_OPTION_TEXT_LEN),
+      q.options[2].trim().slice(0, MAX_OPTION_TEXT_LEN),
+      q.options[3].trim().slice(0, MAX_OPTION_TEXT_LEN),
     ],
-    timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
+    timeLimitSec: Math.max(5, Math.min(180, Math.round(q.timeLimitSec || 20))),
     ...(imageUrl ? { imageUrl } : {}),
     ...(videoUrl ? { videoUrl } : {}),
-    ...(phase !== 'QUESTION'
-      ? {
-          correctIndex: ([0, 1, 2, 3].includes(q.correctIndex)
-            ? q.correctIndex
-            : 0) as AnswerIndex,
-        }
-      : {}),
+    ...(phase !== 'QUESTION' ? { correctIndex: q.correctIndex } : {}),
   };
 }
 
@@ -203,8 +107,6 @@ export function validateRoomPayload(input: {
   hostUid: string;
   phase: RoomPhase;
   mode?: 'single' | 'team';
-  teamScoringMethod?: TeamScoringMethod;
-  teamNames?: TeamNames;
   currentQuestion: PublicQuestionView | null;
   totalPlayers: number;
   leaderboard: unknown[];
@@ -217,16 +119,6 @@ export function validateRoomPayload(input: {
   }
   if (input.mode !== undefined && input.mode !== 'single' && input.mode !== 'team') {
     return { ok: false, reason: 'Invalid room mode' };
-  }
-  if (
-    input.teamScoringMethod !== undefined &&
-    input.teamScoringMethod !== 'total' &&
-    input.teamScoringMethod !== 'average'
-  ) {
-    return { ok: false, reason: 'Invalid team scoring method' };
-  }
-  if (input.teamNames !== undefined && !isValidTeamNamesPayload(input.teamNames)) {
-    return { ok: false, reason: 'Invalid team names' };
   }
   if (input.totalPlayers < 0 || input.totalPlayers > MAX_PLAYERS_PER_ROOM) {
     return { ok: false, reason: 'Player count out of bounds' };
@@ -388,25 +280,13 @@ export function sanitizeMatchHistoryRecord(record: MatchHistoryRecord): MatchHis
       };
     });
 
-  const cleanMode = record.mode === 'team' ? 'team' : 'single';
-  const hasTeamConfig =
-    cleanMode === 'team' ||
-    record.teamScoringMethod !== undefined ||
-    record.teamNames !== undefined;
-
   return {
     id: isValidFirebaseId(record.id) ? record.id : `match_${Date.now().toString(36)}`,
     ownerUid: isValidFirebaseId(record.ownerUid) ? record.ownerUid : '',
     roomCode: isValidRoomCode(record.roomCode) ? record.roomCode.trim() : '0000',
     quizId: isValidFirebaseId(record.quizId) ? record.quizId : 'quiz',
     quizTitle: (record.quizTitle || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถาม',
-    mode: cleanMode,
-    ...(hasTeamConfig
-      ? {
-          teamScoringMethod: resolveTeamScoringMethod(record.teamScoringMethod),
-          teamNames: sanitizeTeamNames(record.teamNames),
-        }
-      : {}),
+    mode: record.mode === 'team' ? 'team' : 'single',
     totalQuestions: Math.max(1, Math.min(MAX_QUESTIONS_PER_QUIZ, Math.round(Number(record.totalQuestions) || 1))),
     totalPlayers: Math.max(0, Math.min(MAX_PLAYERS_PER_ROOM, cleanPlayers.length)),
     winningTeam:
@@ -445,16 +325,6 @@ export function validateMatchHistoryPayload(
   }
   if (data.mode !== 'single' && data.mode !== 'team') {
     return { ok: false, reason: 'Invalid mode' };
-  }
-  if (
-    data.teamScoringMethod !== undefined &&
-    data.teamScoringMethod !== 'total' &&
-    data.teamScoringMethod !== 'average'
-  ) {
-    return { ok: false, reason: 'Invalid team scoring method' };
-  }
-  if (data.teamNames !== undefined && !isValidTeamNamesPayload(data.teamNames)) {
-    return { ok: false, reason: 'Invalid team names' };
   }
   if (!Array.isArray(data.players) || data.players.length > MAX_PLAYERS_PER_ROOM) {
     return { ok: false, reason: 'Players summary out of bounds' };
