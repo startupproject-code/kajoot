@@ -26,6 +26,8 @@ import {
   isValidTeamId,
   pickBalancedTeam,
   rankPlayers,
+  resolveTeamNames,
+  resolveTeamScoringMethod,
 } from '../shared/quizLogic';
 import {
   buildPublicQuestionPayload,
@@ -36,6 +38,7 @@ import {
   sanitizeMatchHistoryRecord,
   sanitizePlayerName,
   sanitizeQuizForFirebase,
+  sanitizeTeamNames,
 } from '../shared/firebaseValidation';
 import { computeRemainingQuestionStats } from '../utils/playerPresenceLogic';
 import { computeRemainingSeconds, ServerClockTracker } from '../utils/questionTimerSync';
@@ -53,6 +56,8 @@ import {
   RoomPublicState,
   RoomReaction,
   TeamId,
+  TeamNames,
+  TeamScoringMethod,
 } from '../shared/types';
 import { db, firebaseRuntimeConfig, handleFirestoreError, OperationType } from './firebaseClient';
 
@@ -95,6 +100,8 @@ export interface FirestoreRoomDoc {
   hostUid: string;
   quizTitle: string;
   mode?: RoomMode;
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: TeamNames;
   phase: RoomPhase;
   currentQuestionIndex: number;
   totalQuestions: number;
@@ -163,6 +170,8 @@ export function roomDocToPublicState(
     code: room.code,
     quizTitle: room.quizTitle,
     mode: room.mode === 'team' ? 'team' : 'single',
+    teamScoringMethod: resolveTeamScoringMethod(room.teamScoringMethod),
+    teamNames: resolveTeamNames(room.teamNames),
     phase: room.phase,
     currentQuestionIndex: room.currentQuestionIndex,
     totalQuestions: room.totalQuestions,
@@ -319,11 +328,15 @@ export async function createFirebaseRoom(
   options?: {
     previousPlayers?: FirestorePlayerDoc[];
     previousRoomCode?: string;
+    teamScoringMethod?: TeamScoringMethod;
+    teamNames?: Partial<TeamNames> | null;
   }
 ): Promise<{
   code: string;
   quiz: QuizSet;
   mode: RoomMode;
+  teamScoringMethod: TeamScoringMethod;
+  teamNames: TeamNames;
   carriedPlayers: FirestorePlayerDoc[];
 }> {
   const cleanQuiz = sanitizeQuizForFirebase(quizInput);
@@ -331,6 +344,8 @@ export async function createFirebaseRoom(
     throw new Error('ชุดคำถามต้องมีอย่างน้อย 1 ข้อ');
   }
   const safeMode: RoomMode = mode === 'team' ? 'team' : 'single';
+  const safeTeamScoringMethod = resolveTeamScoringMethod(options?.teamScoringMethod);
+  const safeTeamNames = sanitizeTeamNames(options?.teamNames);
 
   let chosenCode = '';
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -360,6 +375,12 @@ export async function createFirebaseRoom(
       hostUid,
       quizTitle: cleanQuiz.title,
       mode: safeMode,
+      ...(safeMode === 'team' || options?.teamScoringMethod || options?.teamNames
+        ? {
+            teamScoringMethod: safeTeamScoringMethod,
+            teamNames: safeTeamNames,
+          }
+        : {}),
       phase: 'LOBBY',
       currentQuestionIndex: -1,
       totalQuestions: cleanQuiz.questions.length,
@@ -493,7 +514,14 @@ export async function createFirebaseRoom(
     }
   }
 
-  return { code: chosenCode, quiz: cleanQuiz, mode: safeMode, carriedPlayers };
+  return {
+    code: chosenCode,
+    quiz: cleanQuiz,
+    mode: safeMode,
+    teamScoringMethod: safeTeamScoringMethod,
+    teamNames: safeTeamNames,
+    carriedPlayers,
+  };
 }
 
 export async function hostUpdateLobbyQuiz(params: {
@@ -525,6 +553,42 @@ export async function hostUpdateLobbyQuiz(params: {
   }
 
   return cleanQuiz;
+}
+
+export async function hostUpdateLobbyTeamSettings(params: {
+  code: string;
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: Partial<TeamNames> | null;
+}): Promise<{ teamScoringMethod?: TeamScoringMethod; teamNames?: TeamNames }> {
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  const result: { teamScoringMethod?: TeamScoringMethod; teamNames?: TeamNames } = {};
+
+  if (params.teamScoringMethod !== undefined) {
+    const safeMethod = resolveTeamScoringMethod(params.teamScoringMethod);
+    patch.teamScoringMethod = safeMethod;
+    result.teamScoringMethod = safeMethod;
+  }
+  if (params.teamNames !== undefined) {
+    const safeNames = sanitizeTeamNames(params.teamNames);
+    patch.teamNames = safeNames;
+    result.teamNames = safeNames;
+  }
+
+  if (Object.keys(result).length === 0) {
+    return result;
+  }
+
+  try {
+    serverClock.beginWrite('room');
+    await updateDoc(doc(db, 'rooms', params.code), patch);
+    serverClock.finishWrite('room');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${params.code}`);
+  }
+
+  return result;
 }
 
 export function subscribeHostRoom(

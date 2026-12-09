@@ -518,5 +518,95 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     );
     assert.equal(crossUserHistory.ok, false);
   });
+
+  it('validates teamScoringMethod (total/average) and bounded custom teamNames in rules and payloads', async () => {
+    const { validateMatchHistoryPayload } = await import('./src/shared/firebaseValidation');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    for (const text of [rulesText, prodRules]) {
+      assert.match(text, /function isValidTeamScoringMethod\(method\)/);
+      assert.match(text, /function isValidTeamNames\(names\)/);
+      assert.match(
+        text,
+        /affectedKeys\(\)\.hasOnly\(\['teamScoringMethod', 'teamNames', 'updatedAt'\]\)/
+      );
+    }
+
+    const okRoom = validateRoomPayload({
+      authUid: 'host-1',
+      emailVerified: true,
+      roomCode: '4829',
+      hostUid: 'host-1',
+      mode: 'team',
+      teamScoringMethod: 'average',
+      teamNames: { red: 'แผนก IT', blue: 'ฝ่ายบัญชี' },
+      phase: 'LOBBY',
+      currentQuestion: null,
+      totalPlayers: 0,
+      leaderboard: [],
+    });
+    assert.equal(okRoom.ok, true);
+
+    const badRoomMethod = validateRoomPayload({
+      authUid: 'host-1',
+      emailVerified: true,
+      roomCode: '4829',
+      hostUid: 'host-1',
+      mode: 'team',
+      teamScoringMethod: 'median' as unknown as 'total',
+      phase: 'LOBBY',
+      currentQuestion: null,
+      totalPlayers: 0,
+      leaderboard: [],
+    });
+    assert.equal(badRoomMethod.ok, false);
+
+    const badRoomTeamNames = validateRoomPayload({
+      authUid: 'host-1',
+      emailVerified: true,
+      roomCode: '4829',
+      hostUid: 'host-1',
+      mode: 'team',
+      teamNames: { red: 'X'.repeat(25), blue: 'Blue' },
+      phase: 'LOBBY',
+      currentQuestion: null,
+      totalPlayers: 0,
+      leaderboard: [],
+    });
+    assert.equal(badRoomTeamNames.ok, false);
+
+    const okHistoryTeam = validateMatchHistoryPayload(
+      {
+        id: 'match_4829_team_avg',
+        ownerUid: 'host-1',
+        roomCode: '4829',
+        quizTitle: 'Team Cup',
+        mode: 'team',
+        teamScoringMethod: 'average',
+        teamNames: { red: 'ทีม A', blue: 'ทีม B' },
+        players: [],
+        endedAtMs: 1700000000000,
+      },
+      { authUid: 'host-1', emailVerified: true, userId: 'host-1', historyId: 'match_4829_team_avg' }
+    );
+    assert.equal(okHistoryTeam.ok, true);
+
+    const badHistoryTeam = validateMatchHistoryPayload(
+      {
+        id: 'match_4829_team_bad',
+        ownerUid: 'host-1',
+        roomCode: '4829',
+        quizTitle: 'Team Cup',
+        mode: 'team',
+        teamScoringMethod: 'invalid',
+        teamNames: { red: 'ทีม A', blue: 'ทีม B' },
+        players: [],
+        endedAtMs: 1700000000000,
+      },
+      { authUid: 'host-1', emailVerified: true, userId: 'host-1', historyId: 'match_4829_team_bad' }
+    );
+    assert.equal(badHistoryTeam.ok, false);
+  });
 });
+
 

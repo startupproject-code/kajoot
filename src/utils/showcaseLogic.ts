@@ -1,5 +1,5 @@
 import { computeTeamStandings, TeamStandingsSummary } from '../shared/quizLogic';
-import { PlayerPublic } from '../shared/types';
+import { PlayerPublic, TeamNames, TeamScoringMethod } from '../shared/types';
 
 export type ShowcasePlace = 1 | 2 | 3;
 
@@ -82,8 +82,14 @@ export function getPlacedPlacesForStep(
   return places;
 }
 
-export function buildShowcaseTeamSummary(players: PlayerPublic[]): TeamStandingsSummary {
-  return computeTeamStandings(players);
+export function buildShowcaseTeamSummary(
+  players: PlayerPublic[],
+  options?: {
+    scoringMethod?: TeamScoringMethod;
+    teamNames?: Partial<TeamNames> | null;
+  }
+): TeamStandingsSummary {
+  return computeTeamStandings(players, options);
 }
 
 export const TEAM_SHOWCASE_ASSETS = {

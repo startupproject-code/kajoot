@@ -160,6 +160,15 @@
           "enum": ["single", "team"],
           "description": "Game mode for the room (single or team battle)."
         },
+        "teamScoringMethod": {
+          "type": "string",
+          "enum": ["total", "average"],
+          "description": "Team battle scoring rule: total team points or average points per member."
+        },
+        "teamNames": {
+          "type": "object",
+          "description": "Optional custom display names for red and blue teams (max 24 chars each)."
+        },
         "nextRoomCode": {
           "type": "string",
           "pattern": "^[0-9]{4}$",
@@ -455,6 +464,14 @@
         "mode": {
           "type": "string",
           "enum": ["single", "team"]
+        },
+        "teamScoringMethod": {
+          "type": "string",
+          "enum": ["total", "average"]
+        },
+        "teamNames": {
+          "type": "object",
+          "description": "Custom team names used during the match."
         },
         "totalQuestions": { "type": "integer" },
         "totalPlayers": { "type": "integer" },
