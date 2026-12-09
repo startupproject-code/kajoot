@@ -101,6 +101,11 @@ class SoundFxEngine {
       this.playTone(n, idx === notes.length - 1 ? 0.38 : 0.13, 'triangle', 0.11, idx * 0.1);
     });
   }
+
+  playReactionPop(): void {
+    this.playTone(720, 0.06, 'sine', 0.06, 0);
+    this.playTone(960, 0.075, 'sine', 0.055, 0.045);
+  }
 }
 
 export const soundFx = new SoundFxEngine();

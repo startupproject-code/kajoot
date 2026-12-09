@@ -1,6 +1,17 @@
 import { isValidPoseForAvatar } from './characterPoses';
 import { isValidAvatarId, isValidRoomCode, sanitizeSafeMediaUrl } from './quizLogic';
-import { AnswerIndex, AvatarId, MAX_PLAYERS_PER_ROOM, PublicQuestionView, QuizSet, RoomPhase } from './types';
+import {
+  AnswerIndex,
+  AvatarId,
+  MatchHistoryPlayerSummary,
+  MatchHistoryRecord,
+  MAX_PLAYERS_PER_ROOM,
+  PublicQuestionView,
+  QuizSet,
+  REACTION_EMOJIS,
+  ReactionEmoji,
+  RoomPhase,
+} from './types';
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const FIREBASE_ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
@@ -15,6 +26,7 @@ export const MAX_IMAGE_DATA_URL_LEN = 700_000;
 export const MAX_PLAYER_NAME_LEN = 24;
 export const MAX_POSE_ID_LEN = 32;
 export const MAX_ANSWER_ID_LEN = 140;
+export const MAX_REACTION_SEQ = 1_000_000;
 
 export function isValidFirebaseId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= MAX_FIREBASE_ID_LEN && FIREBASE_ID_PATTERN.test(id);
@@ -212,3 +224,114 @@ export function validateRoomAnswerPayload(
   }
   return { ok: true };
 }
+
+export function isValidReactionEmoji(emoji: unknown): emoji is ReactionEmoji {
+  return typeof emoji === 'string' && (REACTION_EMOJIS as readonly string[]).includes(emoji);
+}
+
+export function validateRoomReactionPayload(
+  data: Record<string, unknown>,
+  ctx: { roomCode: string; roomPhase: RoomPhase; playerExists: boolean }
+): { ok: boolean; reason?: string } {
+  if (!isValidRoomCode(ctx.roomCode)) return { ok: false, reason: 'Invalid room code' };
+  if (ctx.roomPhase === 'QUESTION') {
+    return { ok: false, reason: 'Reactions are paused during active questions' };
+  }
+  if (!ctx.playerExists) {
+    return { ok: false, reason: 'Player does not exist in room' };
+  }
+  if (typeof data.id !== 'string' || typeof data.playerUid !== 'string' || data.id !== data.playerUid) {
+    return { ok: false, reason: 'Reaction ID must match player UID' };
+  }
+  if (!isValidFirebaseId(data.playerUid) || data.playerUid.length < 12) {
+    return { ok: false, reason: 'Invalid player UID' };
+  }
+  if (data.roomCode !== ctx.roomCode) {
+    return { ok: false, reason: 'Room code mismatch' };
+  }
+  if (typeof data.playerName !== 'string' || data.playerName.length < 1 || data.playerName.length > MAX_PLAYER_NAME_LEN) {
+    return { ok: false, reason: 'Invalid player name' };
+  }
+  if (!isValidReactionEmoji(data.emoji)) {
+    return { ok: false, reason: 'Unsupported reaction emoji' };
+  }
+  if (typeof data.seq !== 'number' || !Number.isInteger(data.seq) || data.seq < 1 || data.seq > MAX_REACTION_SEQ) {
+    return { ok: false, reason: 'Invalid reaction sequence number' };
+  }
+  return { ok: true };
+}
+
+export function sanitizeMatchHistoryRecord(record: MatchHistoryRecord): MatchHistoryRecord {
+  const cleanPlayers: MatchHistoryPlayerSummary[] = (record.players || [])
+    .slice(0, MAX_PLAYERS_PER_ROOM)
+    .map((p, index) => {
+      const safeAvatarId = isValidAvatarId(String(p.avatarId)) ? p.avatarId : 'char_01';
+      const safePoseId = isValidPoseForAvatar(safeAvatarId, p.poseId) ? p.poseId : 'default';
+      return {
+        id: isValidFirebaseId(p.id) ? p.id : `p_${index + 1}`,
+        name: sanitizePlayerName(p.name || 'ผู้เล่น') || 'ผู้เล่น',
+        team: p.team === 'red' || p.team === 'blue' ? p.team : null,
+        avatarId: safeAvatarId,
+        poseId: safePoseId,
+        score: Math.max(0, Math.round(Number(p.score) || 0)),
+        correctCount: Math.max(0, Math.round(Number(p.correctCount) || 0)),
+        bestStreak: Math.max(0, Math.round(Number(p.bestStreak) || 0)),
+        rank: Math.max(1, Math.min(MAX_PLAYERS_PER_ROOM, Math.round(Number(p.rank) || index + 1))),
+      };
+    });
+
+  return {
+    id: isValidFirebaseId(record.id) ? record.id : `match_${Date.now().toString(36)}`,
+    ownerUid: isValidFirebaseId(record.ownerUid) ? record.ownerUid : '',
+    roomCode: isValidRoomCode(record.roomCode) ? record.roomCode.trim() : '0000',
+    quizId: isValidFirebaseId(record.quizId) ? record.quizId : 'quiz',
+    quizTitle: (record.quizTitle || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถาม',
+    mode: record.mode === 'team' ? 'team' : 'single',
+    totalQuestions: Math.max(1, Math.min(MAX_QUESTIONS_PER_QUIZ, Math.round(Number(record.totalQuestions) || 1))),
+    totalPlayers: Math.max(0, Math.min(MAX_PLAYERS_PER_ROOM, cleanPlayers.length)),
+    winningTeam:
+      record.winningTeam === 'red' || record.winningTeam === 'blue' || record.winningTeam === 'tie'
+        ? record.winningTeam
+        : null,
+    redScore: Math.max(0, Math.round(Number(record.redScore) || 0)),
+    blueScore: Math.max(0, Math.round(Number(record.blueScore) || 0)),
+    topWinnerName: sanitizePlayerName(record.topWinnerName || ''),
+    topWinnerScore: Math.max(0, Math.round(Number(record.topWinnerScore) || 0)),
+    players: cleanPlayers,
+    endedAtMs: Math.max(0, Math.round(Number(record.endedAtMs) || Date.now())),
+  };
+}
+
+export function validateMatchHistoryPayload(
+  data: Record<string, unknown>,
+  ctx: { authUid: string | null; emailVerified: boolean; userId: string; historyId: string }
+): { ok: boolean; reason?: string } {
+  if (!ctx.authUid) return { ok: false, reason: 'Unauthenticated' };
+  if (!ctx.emailVerified) return { ok: false, reason: 'Email not verified' };
+  if (!isValidFirebaseId(ctx.userId) || !isValidFirebaseId(ctx.historyId)) {
+    return { ok: false, reason: 'Invalid history path IDs' };
+  }
+  if (ctx.userId !== ctx.authUid || data.ownerUid !== ctx.userId) {
+    return { ok: false, reason: 'Owner UID mismatch' };
+  }
+  if (data.id !== ctx.historyId) {
+    return { ok: false, reason: 'History ID mismatch' };
+  }
+  if (!isValidRoomCode(String(data.roomCode || ''))) {
+    return { ok: false, reason: 'Invalid room code' };
+  }
+  if (typeof data.quizTitle !== 'string' || data.quizTitle.length < 1 || data.quizTitle.length > MAX_QUIZ_TITLE_LEN) {
+    return { ok: false, reason: 'Invalid quiz title' };
+  }
+  if (data.mode !== 'single' && data.mode !== 'team') {
+    return { ok: false, reason: 'Invalid mode' };
+  }
+  if (!Array.isArray(data.players) || data.players.length > MAX_PLAYERS_PER_ROOM) {
+    return { ok: false, reason: 'Players summary out of bounds' };
+  }
+  if (typeof data.endedAtMs !== 'number' || data.endedAtMs < 0) {
+    return { ok: false, reason: 'Invalid endedAtMs timestamp' };
+  }
+  return { ok: true };
+}
+

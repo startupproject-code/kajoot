@@ -430,9 +430,93 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     const prodRules = fs.readFileSync('firestore.rules', 'utf8');
     for (const text of [rulesText, prodRules]) {
       assert.match(text, /affectedKeys\(\)\.hasOnly\(\['quizTitle', 'totalQuestions', 'updatedAt'\]\)/);
+      assert.match(text, /affectedKeys\(\)\.hasOnly\(\['mode', 'totalPlayers', 'leaderboard', 'updatedAt'\]\)/);
       assert.match(text, /!\('nextRoomCode' in existing\(\)\)/);
       assert.match(text, /affectedKeys\(\)\.hasOnly\(\['nextRoomCode', 'updatedAt'\]\)/);
     }
+  });
+
+  it('validates live emoji reactions (allowlist, phase lock, per-player ID) and immutable owner matchHistory in rules', async () => {
+    const {
+      validateRoomReactionPayload,
+      validateMatchHistoryPayload,
+    } = await import('./src/shared/firebaseValidation');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    for (const text of [rulesText, prodRules]) {
+      assert.match(text, /function isValidReactionEmoji\(emoji\)/);
+      assert.match(text, /match \/reactions\/\{reactionId\}/);
+      assert.match(text, /data\.phase != 'QUESTION'/);
+      assert.match(text, /function isValidMatchHistory\(data, userId, historyId\)/);
+      assert.match(text, /match \/matchHistory\/\{historyId\}[\s\S]*allow update: if false;/);
+    }
+
+    const okReaction = validateRoomReactionPayload(
+      {
+        id: 'p_123456789012',
+        playerUid: 'p_123456789012',
+        roomCode: '4829',
+        playerName: 'Ton',
+        emoji: '🔥',
+        seq: 1,
+      },
+      { roomCode: '4829', roomPhase: 'LOBBY', playerExists: true }
+    );
+    assert.equal(okReaction.ok, true);
+
+    const blockedInQuestion = validateRoomReactionPayload(
+      {
+        id: 'p_123456789012',
+        playerUid: 'p_123456789012',
+        roomCode: '4829',
+        playerName: 'Ton',
+        emoji: '🔥',
+        seq: 2,
+      },
+      { roomCode: '4829', roomPhase: 'QUESTION', playerExists: true }
+    );
+    assert.equal(blockedInQuestion.ok, false);
+
+    const badEmoji = validateRoomReactionPayload(
+      {
+        id: 'p_123456789012',
+        playerUid: 'p_123456789012',
+        roomCode: '4829',
+        playerName: 'Ton',
+        emoji: '💩',
+        seq: 3,
+      },
+      { roomCode: '4829', roomPhase: 'LOBBY', playerExists: true }
+    );
+    assert.equal(badEmoji.ok, false);
+
+    const okHistory = validateMatchHistoryPayload(
+      {
+        id: 'match_4829_1',
+        ownerUid: 'host-1',
+        roomCode: '4829',
+        quizTitle: 'General Knowledge',
+        mode: 'team',
+        players: [],
+        endedAtMs: 1700000000000,
+      },
+      { authUid: 'host-1', emailVerified: true, userId: 'host-1', historyId: 'match_4829_1' }
+    );
+    assert.equal(okHistory.ok, true);
+
+    const crossUserHistory = validateMatchHistoryPayload(
+      {
+        id: 'match_4829_1',
+        ownerUid: 'victim',
+        roomCode: '4829',
+        quizTitle: 'General Knowledge',
+        mode: 'single',
+        players: [],
+        endedAtMs: 1700000000000,
+      },
+      { authUid: 'attacker', emailVerified: true, userId: 'victim', historyId: 'match_4829_1' }
+    );
+    assert.equal(crossUserHistory.ok, false);
   });
 });
 

@@ -8,6 +8,8 @@
 5. **Immutable Single-Submission Answer Invariant**: Answer IDs must equal `${questionIndex}_${playerUid}` and can only be created once while the parent room exists in `phase == 'QUESTION'` for the matching `currentQuestionIndex` and an active player document exists. Updates to existing answers are forbidden (`allow update: if false`).
 6. **100-Player Capacity & Terminal Lock**: Rooms cap `maxPlayers == 100`, `totalPlayers <= 100`, and `leaderboard.size() <= 100`. Player creation is blocked once `phase == 'SHOWCASE'` or `phase == 'ENDED'`. Once a room reaches `phase == 'ENDED'`, no further updates to the room, its players, or its answers are permitted.
 7. **Server Timestamp & Safe Media URL Integrity**: `createdAt`, `updatedAt`, `joinedAt`, and `submittedAt` must equal `request.time`. Media fields (`coverImageUrl`, `imageUrl`, `videoUrl`) reject `javascript:` and `data:image/svg+xml` payloads.
+8. **Bounded Live Reaction Invariant**: Guest reactions live at `/rooms/{roomCode}/reactions/{playerUid}` (at most 1 document per joined player, `<= 100` docs per room), accept only curated allowlisted emojis, and are blocked while `room.phase == 'QUESTION'`.
+9. **Immutable Owner-Only Match History Invariant**: Completed match snapshots under `/users/{userId}/matchHistory/{historyId}` are readable, creatable, and deletable exclusively by the verified owner (`ownerUid == userId == request.auth.uid`) and cannot be edited after creation (`allow update: if false`).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated Room Create**: `request.auth == null` creating `/rooms/4829` -> `PERMISSION_DENIED`.

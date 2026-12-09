@@ -3,7 +3,8 @@ import { AnswerIndex, RoomPhase } from '../shared/types';
 export const PLAYER_HEARTBEAT_INTERVAL_MS = 8_000;
 export const PLAYER_HEARTBEAT_JITTER_MS = 3_000;
 export const PLAYER_BACKGROUND_DISCONNECT_MS = 5_000;
-export const PLAYER_DISCONNECTED_GRACE_MS = 1_500;
+export const PLAYER_DISCONNECTED_GRACE_MS = 8_000;
+export const CARRY_OVER_CONFIRM_TIMEOUT_MS = 8_000;
 export const PLAYER_STALE_TIMEOUT_MS = 25_000;
 export const MODERATOR_PRUNE_SWEEP_INTERVAL_MS = 2_000;
 export const MODERATOR_SLEEP_GAP_THRESHOLD_MS = 10_000;
@@ -103,9 +104,23 @@ export function computeRemainingQuestionStats(
 
 export class PlayerPresenceTracker {
   private readonly tracked = new Map<string, TrackedPlayerState>();
+  private readonly awaitingCarryOverConfirm = new Set<string>();
 
   reset(): void {
     this.tracked.clear();
+    this.awaitingCarryOverConfirm.clear();
+  }
+
+  markCarriedOverPlayers(playerIds: string[]): void {
+    for (const id of playerIds) {
+      if (id) {
+        this.awaitingCarryOverConfirm.add(id);
+      }
+    }
+  }
+
+  isAwaitingCarryOver(playerId: string): boolean {
+    return this.awaitingCarryOverConfirm.has(playerId);
   }
 
   syncSnapshot(
@@ -152,14 +167,29 @@ export class PlayerPresenceTracker {
       const profileChanged = profileSig !== prev.profileSig;
       const submittedNewAnswer = answerCount > prev.answerCount;
       const hostFieldsUnchanged = hostFieldsSig === prev.hostFieldsSig;
+      const serverTimestampAdvancedFromKnown =
+        prev.lastServerUpdatedMs !== null &&
+        serverUpdatedMs !== null &&
+        serverUpdatedMs > prev.lastServerUpdatedMs;
       const serverTimestampAdvanced =
         serverUpdatedMs !== null &&
         (prev.lastServerUpdatedMs === null || serverUpdatedMs > prev.lastServerUpdatedMs);
+      const isAwaitingCarryOver = this.awaitingCarryOverConfirm.has(p.id);
       const playerHeartbeatObserved =
-        serverTimestampAdvanced &&
+        (isAwaitingCarryOver ? serverTimestampAdvancedFromKnown : serverTimestampAdvanced) &&
         hostFieldsUnchanged &&
         !options?.isHostWriteWindow &&
         p.connected;
+
+      const confirmedCarryOverActivity =
+        reconnected ||
+        profileChanged ||
+        submittedNewAnswer ||
+        playerHeartbeatObserved;
+
+      if (confirmedCarryOverActivity && isAwaitingCarryOver) {
+        this.awaitingCarryOverConfirm.delete(p.id);
+      }
 
       const lastSeenLocalMs =
         reconnected || profileChanged || submittedNewAnswer || playerHeartbeatObserved
@@ -180,6 +210,7 @@ export class PlayerPresenceTracker {
     for (const id of this.tracked.keys()) {
       if (!activeIds.has(id)) {
         this.tracked.delete(id);
+        this.awaitingCarryOverConfirm.delete(id);
       }
     }
   }
@@ -200,12 +231,15 @@ export class PlayerPresenceTracker {
     nowMs: number,
     options?: {
       disconnectedGraceMs?: number;
+      carryOverConfirmTimeoutMs?: number;
       staleTimeoutMs?: number;
     }
   ): string[] {
     if (phase === 'ENDED' || phase === 'SHOWCASE') return [];
 
     const graceMs = options?.disconnectedGraceMs ?? PLAYER_DISCONNECTED_GRACE_MS;
+    const carryOverMs =
+      options?.carryOverConfirmTimeoutMs ?? CARRY_OVER_CONFIRM_TIMEOUT_MS;
     const staleMs = options?.staleTimeoutMs ?? PLAYER_STALE_TIMEOUT_MS;
     const toRemove: string[] = [];
 
@@ -219,6 +253,14 @@ export class PlayerPresenceTracker {
           toRemove.push(p.id);
           continue;
         }
+      }
+
+      if (
+        this.awaitingCarryOverConfirm.has(p.id) &&
+        nowMs - entry.lastSeenLocalMs >= carryOverMs
+      ) {
+        toRemove.push(p.id);
+        continue;
       }
 
       if (nowMs - entry.lastSeenLocalMs >= staleMs) {

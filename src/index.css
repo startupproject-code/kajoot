@@ -59,10 +59,35 @@
   animation: showcasePedestalLand 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes reactionFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.6);
+  }
+  15% {
+    opacity: 1;
+    transform: translate3d(var(--reaction-drift, 0px), -28px, 0) scale(1.08);
+  }
+  80% {
+    opacity: 0.95;
+    transform: translate3d(var(--reaction-drift, 0px), -240px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--reaction-drift, 0px), -320px, 0) scale(0.9);
+  }
+}
+
+.animate-reaction-float {
+  animation: reactionFloatUp 2.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-urgent-blink,
   .animate-showcase-name-slam,
-  .animate-showcase-pedestal-land {
+  .animate-showcase-pedestal-land,
+  .animate-reaction-float {
     animation: none;
   }
 }

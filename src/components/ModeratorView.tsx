@@ -12,6 +12,7 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  History,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -23,6 +24,7 @@ import {
   RotateCcw,
   Save,
   Scale,
+  Search,
   ShieldCheck,
   Sparkles,
   Swords,
@@ -35,10 +37,14 @@ import {
   Video as VideoIcon,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useFirebase } from '../firebase/FirebaseProvider';
 import {
+  cleanupStaleHostRooms,
   createFirebaseRoom,
+  deleteFirebaseRoom,
+  deleteMatchHistoryForUser,
   deleteQuizForUser,
   FirestoreAnswerDoc,
   FirestorePlayerDoc,
@@ -51,12 +57,16 @@ import {
   hostRevealCurrentQuestion,
   hostSetPlayerTeamInLobby,
   hostStartOrAdvanceQuestion,
+  hostSwitchLobbyMode,
   hostTransitionPhase,
   hostUpdateLobbyQuiz,
   loadAllSavedQuizzes,
+  loadMatchHistoryForUser,
   roomDocToPublicState,
+  saveMatchHistoryForUser,
   saveQuizForUser,
   subscribeHostRoom,
+  subscribeRoomReactions,
   syncHostRoomStats,
 } from '../firebase/firebaseQuizService';
 import { DEFAULT_QUIZ, SAMPLE_CSV_TEMPLATE } from '../shared/defaultQuiz';
@@ -71,11 +81,19 @@ import {
 } from '../shared/quizLogic';
 import {
   AnswerIndex,
+  MatchHistoryRecord,
   MAX_PLAYERS_PER_ROOM,
   QuizQuestion,
   QuizSet,
   RoomMode,
 } from '../shared/types';
+import {
+  appendFloatingReactions,
+  buildMatchHistoryRecord,
+  filterLobbyPlayers,
+  FloatingReactionBubble,
+  FLOATING_REACTION_TTL_MS,
+} from '../utils/lobbyTools';
 import {
   compressImageFileToDataUrl,
   estimateQuizPayloadBytes,
@@ -97,8 +115,10 @@ import { CountdownClock } from './CountdownClock';
 import { CuteAvatar } from './CuteAvatar';
 import { LeaderboardStage } from './LeaderboardStage';
 import { LobbyPoseStage } from './LobbyPoseStage';
+import { MatchHistoryModal } from './MatchHistoryModal';
 import { MediaStage } from './MediaStage';
 import { PodiumStage } from './PodiumStage';
+import { ReactionFloatingStage } from './ReactionOverlay';
 import { TeamBadge, TeamBattleBoard } from './TeamBattleBoard';
 
 interface ModeratorViewProps {
@@ -223,15 +243,23 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const [swappingPlayerId, setSwappingPlayerId] = useState<string | null>(null);
   const [equalizingTeams, setEqualizingTeams] = useState(false);
   const [changingLobbyQuiz, setChangingLobbyQuiz] = useState(false);
+  const [switchingLobbyMode, setSwitchingLobbyMode] = useState(false);
+  const [lobbyPlayerSearch, setLobbyPlayerSearch] = useState('');
+  const [liveReactions, setLiveReactions] = useState<FloatingReactionBubble[]>([]);
+  const [matchHistory, setMatchHistory] = useState<MatchHistoryRecord[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [fireworksBurstKey, setFireworksBurstKey] = useState(0);
 
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const lastSoundSecRef = useRef<number | null>(null);
   const lastPhaseRef = useRef<string | null>(null);
   const loadedSavedForUidRef = useRef<string | null>(null);
+  const savedCurrentRoomHistoryRef = useRef(false);
   const revealingQuestionRef = useRef<number | null>(null);
   const rebalancingTeamsRef = useRef(false);
   const presenceTrackerRef = useRef<PlayerPresenceTracker>(new PlayerPresenceTracker());
+  const pendingCarriedPlayerIdsRef = useRef<string[]>([]);
   const pruningIdsRef = useRef<Set<string>>(new Set());
   const lastHostBatchWriteAtRef = useRef<number>(0);
   const lastSweepTickAtRef = useRef<number>(Date.now());
@@ -272,19 +300,25 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   useEffect(() => {
     if (!authReady || user) return;
     loadedSavedForUidRef.current = null;
+    savedCurrentRoomHistoryRef.current = false;
     setActiveRoomCode(null);
     setRoomDoc(null);
     setActiveLiveQuiz(null);
     setPlayersDocs([]);
     setAnswersDocs([]);
+    setLiveReactions([]);
+    setMatchHistory([]);
+    setHistoryModalOpen(false);
     setPendingDelete(null);
   }, [authReady, user]);
 
-  // Load Moderator's saved quizzes from Firestore once authenticated
+  // Load Moderator's saved quizzes and match history from Firestore once authenticated
   useEffect(() => {
     if (!authReady || !user) return;
     if (loadedSavedForUidRef.current === user.uid) return;
     loadedSavedForUidRef.current = user.uid;
+
+    void cleanupStaleHostRooms(user.uid);
 
     void loadAllSavedQuizzes(user.uid)
       .then((savedList) => {
@@ -299,18 +333,51 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       .catch((err) => {
         console.error('Failed to load saved quizzes:', err);
       });
+
+    setLoadingHistory(true);
+    void loadMatchHistoryForUser(user.uid)
+      .then((records) => {
+        setMatchHistory(records);
+      })
+      .catch((err) => {
+        console.error('Failed to load match history:', err);
+      })
+      .finally(() => {
+        setLoadingHistory(false);
+      });
   }, [authReady, user]);
 
-  // Subscribe to Firestore Room, Players, and Answers when room is active & user is authenticated
+  // Subscribe to Firestore Room, Players, Answers, and Reactions when room is active & user is authenticated
   useEffect(() => {
     if (!authReady || !user || !activeRoomCode) return;
-    const unsub = subscribeHostRoom(activeRoomCode, user.uid, {
+    const unsubRoom = subscribeHostRoom(activeRoomCode, user.uid, {
       onRoom: (nextRoom) => setRoomDoc(nextRoom),
       onPlayers: (nextPlayers) => setPlayersDocs(nextPlayers),
       onAnswers: (nextAnswers) => setAnswersDocs(nextAnswers),
     });
-    return () => unsub();
+    const unsubReactions = subscribeRoomReactions(
+      activeRoomCode,
+      user.uid,
+      (incomingReactions) => {
+        setLiveReactions((prev) =>
+          appendFloatingReactions(prev, incomingReactions, Date.now())
+        );
+      }
+    );
+    return () => {
+      unsubRoom();
+      unsubReactions();
+    };
   }, [authReady, user, activeRoomCode]);
+
+  // Automatically expire stale floating reaction bubbles
+  useEffect(() => {
+    if (liveReactions.length === 0) return;
+    const timer = window.setTimeout(() => {
+      setLiveReactions((prev) => appendFloatingReactions(prev, [], Date.now()));
+    }, FLOATING_REACTION_TTL_MS + 100);
+    return () => window.clearTimeout(timer);
+  }, [liveReactions]);
 
   // Server-synced boundary-aligned countdown clock for QUESTION phase
   useEffect(() => {
@@ -357,12 +424,70 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     return base;
   }, [roomDoc, nowMs, playersDocs]);
 
-  // Reset presence tracker when switching or closing room
+  // Reset presence tracker and lobby filters when switching or closing room
   useEffect(() => {
     presenceTrackerRef.current.reset();
+    if (pendingCarriedPlayerIdsRef.current.length > 0) {
+      presenceTrackerRef.current.markCarriedOverPlayers(
+        pendingCarriedPlayerIdsRef.current
+      );
+      pendingCarriedPlayerIdsRef.current = [];
+    }
     pruningIdsRef.current.clear();
+    savedCurrentRoomHistoryRef.current = false;
+    setLobbyPlayerSearch('');
+    setLiveReactions([]);
     lastSweepTickAtRef.current = Date.now();
   }, [activeRoomCode]);
+
+  // Auto-persist completed match summary into Firestore Match History when reaching ENDED
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !activeRoomCode ||
+      !activeLiveQuiz ||
+      !roomDoc ||
+      roomDoc.phase !== 'ENDED'
+    ) {
+      return;
+    }
+
+    if (savedCurrentRoomHistoryRef.current) {
+      return;
+    }
+    savedCurrentRoomHistoryRef.current = true;
+
+    const roomCreatedSec = Math.floor(
+      (roomDoc.createdAt?.toMillis?.() ?? Date.now()) / 1000
+    );
+    const historyKey = `match_${activeRoomCode}_${roomCreatedSec}`;
+
+    const finalPlayers =
+      playersDocs.length > 0 ? rankPlayers(playersDocs) : roomDoc.leaderboard ?? [];
+    const record = buildMatchHistoryRecord({
+      ownerUid: user.uid,
+      roomCode: activeRoomCode,
+      quiz: activeLiveQuiz,
+      mode: roomDoc.mode === 'team' ? 'team' : 'single',
+      players: finalPlayers,
+      endedAtMs: Date.now(),
+      historyId: historyKey,
+    });
+
+    void saveMatchHistoryForUser(user.uid, record)
+      .then((saved) => {
+        setMatchHistory((prev) =>
+          [saved, ...prev.filter((r) => r.id !== saved.id)]
+            .sort((a, b) => b.endedAtMs - a.endedAtMs)
+            .slice(0, 30)
+        );
+      })
+      .catch((err) => {
+        savedCurrentRoomHistoryRef.current = false;
+        console.warn('Failed to persist match history:', err);
+      });
+  }, [authReady, user, activeRoomCode, activeLiveQuiz, roomDoc, playersDocs]);
 
   // Record observed player heartbeats & answers in Moderator presence tracker
   useEffect(() => {
@@ -883,7 +1008,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     setCsvNotice(null);
     setRoomError(null);
     setLaunchingRoom(true);
-    lastHostBatchWriteAtRef.current = Date.now();
+    lastHostBatchWriteAtRef.current = 0;
 
     try {
       let authedUser = user;
@@ -902,7 +1027,14 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         carryOver
       );
       void saveQuizForUser(authedUser.uid, cleanQuiz).catch(() => undefined);
+      void cleanupStaleHostRooms(authedUser.uid, {
+        excludeCodes: [
+          code,
+          ...(carryOver?.previousRoomCode ? [carryOver.previousRoomCode] : []),
+        ],
+      });
 
+      pendingCarriedPlayerIdsRef.current = carriedPlayers.map((p) => p.id);
       setPlayersDocs(carriedPlayers);
       setAnswersDocs([]);
       setRoomDoc(null);
@@ -1036,6 +1168,46 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     }
   };
 
+  const handleSwitchLobbyMode = async (nextMode: RoomMode) => {
+    if (
+      !activeRoomCode ||
+      !roomDoc ||
+      roomDoc.phase !== 'LOBBY' ||
+      switchingLobbyMode ||
+      (roomDoc.mode === 'team' ? 'team' : 'single') === nextMode
+    ) {
+      return;
+    }
+
+    setSwitchingLobbyMode(true);
+    setRoomError(null);
+    lastHostBatchWriteAtRef.current = Date.now();
+    try {
+      const updated = await hostSwitchLobbyMode({
+        code: activeRoomCode,
+        mode: nextMode,
+        players: playersDocs,
+      });
+      setPlayersDocs(updated);
+      setSelectedRoomMode(nextMode);
+      if (nextMode === 'team') {
+        setTeamArrangeMode('manual');
+      }
+    } catch (err) {
+      setRoomError(
+        err instanceof Error ? err.message : 'ไม่สามารถสลับโหมดในห้องรอคอยได้'
+      );
+    } finally {
+      setSwitchingLobbyMode(false);
+    }
+  };
+
+  const handleDeleteMatchHistory = async (historyId: string) => {
+    if (!user) return;
+    await deleteMatchHistoryForUser(user.uid, historyId);
+    setMatchHistory((prev) => prev.filter((item) => item.id !== historyId));
+  };
+
   // =========================================================================
   // MODERATOR AUTHENTICATION GATE (ต้องเข้าสู่ระบบ Google / Gmail ก่อนใช้งาน)
   // =========================================================================
@@ -1165,14 +1337,21 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       <div
         className={`${
           isQuestionOrReveal ? 'min-h-[100dvh] md:h-[100dvh] md:overflow-hidden' : 'min-h-[100dvh]'
-        } bg-slate-900 text-slate-100 flex flex-col`}
+        } bg-slate-900 text-slate-100 flex flex-col relative`}
       >
+        {roomState.phase !== 'QUESTION' && (
+          <ReactionFloatingStage reactions={liveReactions} />
+        )}
+
         {/* Top Broadcast Bar */}
         <header className="shrink-0 border-b border-slate-800 bg-slate-950/70 px-4 sm:px-8 py-2.5 sm:py-3 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             <button
               type="button"
               onClick={() => {
+                if (roomState.phase === 'LOBBY' && user && activeRoomCode) {
+                  void deleteFirebaseRoom(activeRoomCode, user.uid);
+                }
                 setActiveRoomCode(null);
                 setRoomDoc(null);
                 setActiveLiveQuiz(null);
@@ -1234,11 +1413,21 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         {/* PHASE: LOBBY */}
         {roomState.phase === 'LOBBY' && (() => {
           const isTeamMode = roomState.mode === 'team';
+          const filteredLobbyPlayers = filterLobbyPlayers(
+            roomState.players,
+            lobbyPlayerSearch
+          );
           const redPlayers = isTeamMode
             ? roomState.players.filter((p) => p.team === 'red')
             : [];
           const bluePlayers = isTeamMode
             ? roomState.players.filter((p) => p.team === 'blue')
+            : [];
+          const filteredRedPlayers = isTeamMode
+            ? filteredLobbyPlayers.filter((p) => p.team === 'red')
+            : [];
+          const filteredBluePlayers = isTeamMode
+            ? filteredLobbyPlayers.filter((p) => p.team === 'blue')
             : [];
 
           const renderLobbyPlayerRow = (p: (typeof roomState.players)[number]) => {
@@ -1338,6 +1527,50 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
 
                 <div className="text-[11px] text-slate-400 text-center break-all">
                   {joinUrl}
+                </div>
+
+                {/* Lobby Mode Switch (Single / Team Battle) */}
+                <div className="pt-2 border-t border-slate-700/80 space-y-1.5 text-left">
+                  <span className="block text-xs font-semibold text-slate-300">
+                    รูปแบบการแข่งขัน
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="สลับโหมด Single หรือ Team Battle ในห้องรอคอย"
+                    data-testid="lobby-mode-toggle"
+                    className="grid grid-cols-2 rounded-xl bg-slate-900 p-1 border border-slate-700 gap-1"
+                  >
+                    <button
+                      type="button"
+                      data-testid="lobby-mode-single"
+                      aria-pressed={!isTeamMode}
+                      disabled={switchingLobbyMode || launchingRoom}
+                      onClick={() => void handleSwitchLobbyMode('single')}
+                      className={`min-h-[38px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 ${
+                        !isTeamMode
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      <User className="w-3.5 h-3.5" />
+                      <span>Single</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="lobby-mode-team"
+                      aria-pressed={isTeamMode}
+                      disabled={switchingLobbyMode || launchingRoom}
+                      onClick={() => void handleSwitchLobbyMode('team')}
+                      className={`min-h-[38px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 ${
+                        isTeamMode
+                          ? 'bg-amber-500 text-slate-950 shadow-xs'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      <Swords className="w-3.5 h-3.5" />
+                      <span>Team Battle</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Lobby Quiz Selector Dropdown */}
@@ -1453,41 +1686,66 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                         </span>
                       </div>
 
-                      <div
-                        role="group"
-                        aria-label="โหมดจัดทีมผู้เล่น"
-                        data-testid="host-team-arrange-toggle"
-                        className="inline-flex items-center rounded-xl bg-slate-800 border border-slate-700 p-1 gap-1 ml-auto"
-                      >
-                        <button
-                          type="button"
-                          data-testid="team-mode-manual-btn"
-                          aria-pressed={teamArrangeMode === 'manual'}
-                          onClick={() => setTeamArrangeMode('manual')}
-                          className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                            teamArrangeMode === 'manual'
-                              ? 'bg-indigo-600 text-white shadow-sm'
-                              : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
-                          }`}
+                      <div className="flex flex-wrap items-center gap-2 ml-auto">
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            data-testid="lobby-player-search"
+                            value={lobbyPlayerSearch}
+                            onChange={(e) => setLobbyPlayerSearch(e.target.value)}
+                            placeholder="ค้นหาชื่อผู้เล่น..."
+                            aria-label="ค้นหาชื่อผู้เล่นในห้องรอคอย"
+                            className="w-44 sm:w-56 min-h-[38px] pl-8 pr-8 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                          {lobbyPlayerSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setLobbyPlayerSearch('')}
+                              aria-label="ล้างคำค้นหาผู้เล่น"
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div
+                          role="group"
+                          aria-label="โหมดจัดทีมผู้เล่น"
+                          data-testid="host-team-arrange-toggle"
+                          className="inline-flex items-center rounded-xl bg-slate-800 border border-slate-700 p-1 gap-1"
                         >
-                          <ArrowLeftRight className="w-3.5 h-3.5" />
-                          <span>Manual</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="team-mode-equalization-btn"
-                          aria-pressed={teamArrangeMode === 'equalization'}
-                          onClick={() => void handleSelectEqualizationMode()}
-                          disabled={equalizingTeams}
-                          className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
-                            teamArrangeMode === 'equalization'
-                              ? 'bg-indigo-600 text-white shadow-sm'
-                              : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
-                          }`}
-                        >
-                          <Scale className="w-3.5 h-3.5" />
-                          <span>Equalization</span>
-                        </button>
+                          <button
+                            type="button"
+                            data-testid="team-mode-manual-btn"
+                            aria-pressed={teamArrangeMode === 'manual'}
+                            onClick={() => setTeamArrangeMode('manual')}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                              teamArrangeMode === 'manual'
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                            }`}
+                          >
+                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                            <span>Manual</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="team-mode-equalization-btn"
+                            aria-pressed={teamArrangeMode === 'equalization'}
+                            onClick={() => void handleSelectEqualizationMode()}
+                            disabled={equalizingTeams}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                              teamArrangeMode === 'equalization'
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                            }`}
+                          >
+                            <Scale className="w-3.5 h-3.5" />
+                            <span>Equalization</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -1519,9 +1777,18 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                               รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
                             </p>
                           </div>
+                        ) : filteredRedPlayers.length === 0 ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1">
+                            <p className="text-sm text-slate-300 font-semibold">
+                              ไม่พบผู้เล่นในทีมแดง
+                            </p>
+                            <p className="text-xs text-slate-400">
+                              ลองค้นหาด้วยคำอื่นหรือล้างคำค้นหา
+                            </p>
+                          </div>
                         ) : (
                           <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
-                            {redPlayers.map(renderLobbyPlayerRow)}
+                            {filteredRedPlayers.map(renderLobbyPlayerRow)}
                           </div>
                         )}
                       </section>
@@ -1550,9 +1817,18 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                               รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
                             </p>
                           </div>
+                        ) : filteredBluePlayers.length === 0 ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1">
+                            <p className="text-sm text-slate-300 font-semibold">
+                              ไม่พบผู้เล่นในทีมน้ำเงิน
+                            </p>
+                            <p className="text-xs text-slate-400">
+                              ลองค้นหาด้วยคำอื่นหรือล้างคำค้นหา
+                            </p>
+                          </div>
                         ) : (
                           <div className="flex-1 max-h-[300px] lg:max-h-[340px] overflow-y-auto space-y-2 pr-1">
-                            {bluePlayers.map(renderLobbyPlayerRow)}
+                            {filteredBluePlayers.map(renderLobbyPlayerRow)}
                           </div>
                         )}
                       </section>
@@ -1571,7 +1847,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 </>
               ) : (
                 <>
-                  {/* Single Mode Middle Panel: Compact Waiting Player List with Kick Action */}
+                  {/* Single Mode Middle Panel: Compact Waiting Player List with Search & Kick Action */}
                   <section
                     data-testid="host-lobby-player-list"
                     className="lg:col-span-3 rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[320px] lg:min-h-[540px]"
@@ -1591,6 +1867,31 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                       </span>
                     </div>
 
+                    {roomState.players.length > 0 && (
+                      <div className="relative mb-3 shrink-0">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          data-testid="lobby-player-search"
+                          value={lobbyPlayerSearch}
+                          onChange={(e) => setLobbyPlayerSearch(e.target.value)}
+                          placeholder="ค้นหาชื่อผู้เล่น..."
+                          aria-label="ค้นหาชื่อผู้เล่นในห้องรอคอย"
+                          className="w-full min-h-[38px] pl-8 pr-8 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                        {lobbyPlayerSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setLobbyPlayerSearch('')}
+                            aria-label="ล้างคำค้นหาผู้เล่น"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     {roomState.players.length === 0 ? (
                       <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-10 border border-dashed border-slate-700 rounded-2xl space-y-1.5">
                         <p className="text-sm text-slate-300 font-semibold">
@@ -1600,9 +1901,18 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                           รายชื่อจะปรากฏที่นี่ทันทีเมื่อมีผู้เล่นเข้าร่วม
                         </p>
                       </div>
+                    ) : filteredLobbyPlayers.length === 0 ? (
+                      <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-10 border border-dashed border-slate-700 rounded-2xl space-y-1">
+                        <p className="text-sm text-slate-300 font-semibold">
+                          ไม่พบชื่อ "{lobbyPlayerSearch}"
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          ลองพิมพ์คำค้นหาอื่นหรือกดปุ่มล้างคำค้นหา
+                        </p>
+                      </div>
                     ) : (
                       <div className="flex-1 max-h-[460px] lg:max-h-[640px] overflow-y-auto space-y-2 pr-1">
-                        {roomState.players.map(renderLobbyPlayerRow)}
+                        {filteredLobbyPlayers.map(renderLobbyPlayerRow)}
                       </div>
                     )}
                   </section>
@@ -2117,6 +2427,14 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
         {csvFileInput}
         {deleteConfirmModal}
+        <MatchHistoryModal
+          open={historyModalOpen}
+          loading={loadingHistory}
+          records={matchHistory}
+          onClose={() => setHistoryModalOpen(false)}
+          onDelete={handleDeleteMatchHistory}
+          onExportCsv={(filename, csv) => downloadTextFile(filename, csv)}
+        />
 
         {/* Header with buttons firmly aligned to the top-right */}
         <header className="border-b border-slate-200 bg-white px-4 sm:px-8 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
@@ -2166,6 +2484,18 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 </button>
               </div>
             )}
+
+            <button
+              type="button"
+              data-testid="open-match-history-btn"
+              onClick={() => setHistoryModalOpen(true)}
+              className="min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <History className="w-4 h-4 text-indigo-600" />
+              <span>
+                ประวัติการแข่งขัน{matchHistory.length > 0 ? ` (${matchHistory.length})` : ''}
+              </span>
+            </button>
 
             <button
               type="button"

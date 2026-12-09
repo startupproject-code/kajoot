@@ -360,6 +360,143 @@
         "choice",
         "submittedAt"
       ]
+    },
+    "RoomReaction": {
+      "title": "RoomReaction",
+      "description": "Bounded per-player live emoji reaction document inside a quiz room (max 100 docs per room).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 12,
+          "maxLength": 128
+        },
+        "roomCode": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "hostUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "playerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 12,
+          "maxLength": 128
+        },
+        "playerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "emoji": {
+          "type": "string",
+          "enum": ["👏", "🔥", "❤️", "😂", "🎉", "😮"]
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "hostUid",
+        "playerUid",
+        "playerName",
+        "emoji",
+        "seq",
+        "updatedAt"
+      ]
+    },
+    "MatchHistory": {
+      "title": "MatchHistory",
+      "description": "Immutable completed match summary persisted under the moderator owner's collection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "roomCode": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "quizId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "quizTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["single", "team"]
+        },
+        "totalQuestions": { "type": "integer" },
+        "totalPlayers": { "type": "integer" },
+        "winningTeam": {
+          "type": "string",
+          "enum": ["red", "blue", "tie", null]
+        },
+        "redScore": { "type": "integer" },
+        "blueScore": { "type": "integer" },
+        "topWinnerName": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "topWinnerScore": { "type": "integer" },
+        "players": {
+          "type": "array",
+          "description": "Bounded ranked player result summaries (up to 100 entries, zero PII)."
+        },
+        "endedAtMs": { "type": "number" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "roomCode",
+        "quizId",
+        "quizTitle",
+        "mode",
+        "totalQuestions",
+        "totalPlayers",
+        "winningTeam",
+        "redScore",
+        "blueScore",
+        "topWinnerName",
+        "topWinnerScore",
+        "players",
+        "endedAtMs",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -370,6 +507,10 @@
     "/users/{userId}/quizzes/{quizId}": {
       "schema": { "$ref": "#/entities/SavedQuiz" },
       "description": "Moderator's saved quiz sets."
+    },
+    "/users/{userId}/matchHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/MatchHistory" },
+      "description": "Moderator's saved post-match summary records."
     },
     "/rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/Room" },
@@ -386,6 +527,10 @@
     "/rooms/{roomCode}/answers/{answerId}": {
       "schema": { "$ref": "#/entities/RoomAnswer" },
       "description": "Immutable answer submissions per question per player."
+    },
+    "/rooms/{roomCode}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/RoomReaction" },
+      "description": "Per-player live emoji reaction document (max 100 docs per room)."
     }
   }
 }

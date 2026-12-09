@@ -66,6 +66,10 @@ service cloud.firestore {
       return team == null || (team is string && team.size() >= 3 && team.size() <= 10 && team in ['red', 'blue']);
     }
 
+    function isValidReactionEmoji(emoji) {
+      return emoji is string && emoji.size() >= 1 && emoji.size() <= 16 && emoji in ['👏', '🔥', '❤️', '😂', '🎉', '😮'];
+    }
+
     function isSafeMediaUrl(url, allowEmpty) {
       return url is string && (
         (allowEmpty && url == '') ||
@@ -233,6 +237,48 @@ service cloud.firestore {
         && answerId == (string(data.questionIndex) + '_' + data.playerUid);
     }
 
+    function isValidRoomReaction(data, roomCode, reactionId) {
+      return data.keys().hasAll(['id', 'roomCode', 'hostUid', 'playerUid', 'playerName', 'emoji', 'seq', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'roomCode', 'hostUid', 'playerUid', 'playerName', 'emoji', 'seq', 'updatedAt'])
+        && data.id is string && data.id.size() >= 12 && data.id.size() <= 128 && data.id == reactionId
+        && data.roomCode is string && data.roomCode.size() == 4 && data.roomCode == roomCode
+        && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
+        && data.playerUid is string && data.playerUid.size() >= 12 && data.playerUid.size() <= 128 && data.playerUid == reactionId
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 24
+        && isValidReactionEmoji(data.emoji)
+        && data.seq is int && data.seq >= 1 && data.seq <= 1000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMatchHistory(data, userId, historyId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'roomCode', 'quizId', 'quizTitle', 'mode',
+          'totalQuestions', 'totalPlayers', 'winningTeam', 'redScore', 'blueScore',
+          'topWinnerName', 'topWinnerScore', 'players', 'endedAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'roomCode', 'quizId', 'quizTitle', 'mode',
+          'totalQuestions', 'totalPlayers', 'winningTeam', 'redScore', 'blueScore',
+          'topWinnerName', 'topWinnerScore', 'players', 'endedAtMs', 'createdAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id == historyId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && isValidRoomCode(data.roomCode)
+        && isValidId(data.quizId)
+        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 120
+        && data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
+        && data.totalPlayers is int && data.totalPlayers >= 0 && data.totalPlayers <= 100
+        && (data.winningTeam == null || (data.winningTeam is string && data.winningTeam in ['red', 'blue', 'tie']))
+        && data.redScore is int && data.redScore >= 0
+        && data.blueScore is int && data.blueScore >= 0
+        && data.topWinnerName is string && data.topWinnerName.size() <= 24
+        && data.topWinnerScore is int && data.topWinnerScore >= 0
+        && data.players is list && data.players.size() <= 100
+        && data.endedAtMs is number && data.endedAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
     // =========================================================================
     // /users/{userId} — Isolated Private Profile (PII)
     // =========================================================================
@@ -278,6 +324,21 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'coverImageUrl', 'questions', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(quizId) && isOwner(userId);
       }
+
+      // /users/{userId}/matchHistory/{historyId} — Immutable Match Summaries
+      match /matchHistory/{historyId} {
+        allow get: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(historyId)
+          && isOwner(userId)
+          && isValidMatchHistory(incoming(), userId, historyId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+      }
     }
 
     // =========================================================================
@@ -312,6 +373,7 @@ service cloud.firestore {
           (existing().phase != 'ENDED' && (
             (incoming().phase == existing().phase && incoming().diff(existing()).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
+            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
             (incoming().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
@@ -439,6 +501,37 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidRoomCode(roomCode)
           && isValidAnswerId(answerId)
+          && existing().hostUid == request.auth.uid;
+      }
+
+      // /rooms/{roomCode}/reactions/{reactionId} — Bounded Live Emoji Reactions
+      match /reactions/{reactionId} {
+        allow get: if isValidRoomCode(roomCode) && isValidId(reactionId);
+        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+
+        allow create: if isValidRoomCode(roomCode)
+          && isValidId(reactionId)
+          && isValidRoomReaction(incoming(), roomCode, reactionId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(reactionId))
+          && get(/databases/$(database)/documents/rooms/$(roomCode)).data.phase != 'QUESTION'
+          && incoming().hostUid == get(/databases/$(database)/documents/rooms/$(roomCode)).data.hostUid;
+
+        allow update: if isValidRoomCode(roomCode)
+          && isValidId(reactionId)
+          && isValidRoomReaction(incoming(), roomCode, reactionId)
+          && incoming().id == existing().id
+          && incoming().roomCode == existing().roomCode
+          && incoming().hostUid == existing().hostUid
+          && incoming().playerUid == existing().playerUid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomCode)/players/$(reactionId))
+          && get(/databases/$(database)/documents/rooms/$(roomCode)).data.phase != 'QUESTION'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['playerName', 'emoji', 'seq', 'updatedAt']);
+
+        allow delete: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(reactionId)
           && existing().hostUid == request.auth.uid;
       }
     }

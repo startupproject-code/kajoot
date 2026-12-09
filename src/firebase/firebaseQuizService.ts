@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -29,7 +30,10 @@ import {
 import {
   buildPublicQuestionPayload,
   isValidFirebaseId,
+  isValidReactionEmoji,
   MAX_PLAYER_NAME_LEN,
+  MAX_REACTION_SEQ,
+  sanitizeMatchHistoryRecord,
   sanitizePlayerName,
   sanitizeQuizForFirebase,
 } from '../shared/firebaseValidation';
@@ -38,13 +42,16 @@ import { computeRemainingSeconds, ServerClockTracker } from '../utils/questionTi
 import {
   AnswerIndex,
   AvatarId,
+  MatchHistoryRecord,
   MAX_PLAYERS_PER_ROOM,
   PlayerPublic,
   PublicQuestionView,
   QuizSet,
+  ReactionEmoji,
   RoomMode,
   RoomPhase,
   RoomPublicState,
+  RoomReaction,
   TeamId,
 } from '../shared/types';
 import { db, firebaseRuntimeConfig, handleFirestoreError, OperationType } from './firebaseClient';
@@ -717,6 +724,54 @@ export async function hostSetPlayerTeamInLobby(params: {
   }
 }
 
+export async function hostSwitchLobbyMode(params: {
+  code: string;
+  mode: RoomMode;
+  players: FirestorePlayerDoc[];
+}): Promise<FirestorePlayerDoc[]> {
+  const targetMode: RoomMode = params.mode === 'team' ? 'team' : 'single';
+  const teamUpdates =
+    targetMode === 'team'
+      ? computeMissingTeamAssignments(params.players).map((u) => ({
+          id: u.id,
+          team: u.team as TeamId | null,
+        }))
+      : params.players
+          .filter((p) => p.team !== undefined && p.team !== null)
+          .map((p) => ({ id: p.id, team: null as TeamId | null }));
+
+  const updateMap = new Map<string, TeamId | null>(
+    teamUpdates.map((u) => [u.id, u.team])
+  );
+  const updatedPlayers = params.players.map((p) =>
+    updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id) ?? null } : p
+  );
+  const ranked = rankPlayers(updatedPlayers);
+
+  const batch = writeBatch(db);
+  for (const u of teamUpdates) {
+    batch.update(doc(db, 'rooms', params.code, 'players', u.id), {
+      team: u.team,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  batch.update(doc(db, 'rooms', params.code), {
+    mode: targetMode,
+    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    serverClock.beginWrite('room');
+    await batch.commit();
+    serverClock.finishWrite('room');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
+  }
+  return updatedPlayers;
+}
+
 export async function hostStartOrAdvanceQuestion(params: {
   code: string;
   quiz: QuizSet;
@@ -999,6 +1054,153 @@ export async function checkFirebaseRoom(codeInput: string): Promise<{
   }
 }
 
+export async function checkPlayerReconnectStatus(
+  codeInput: string,
+  playerUid: string
+): Promise<{
+  canReconnect: boolean;
+  room?: FirestoreRoomDoc;
+  player?: FirestorePlayerDoc;
+  submittedChoice?: AnswerIndex | null;
+}> {
+  const cleanCode = codeInput.trim();
+  if (!isValidRoomCode(cleanCode) || !isValidFirebaseId(playerUid)) {
+    return { canReconnect: false };
+  }
+
+  try {
+    const [roomSnap, playerSnap] = await Promise.all([
+      getDoc(doc(db, 'rooms', cleanCode)),
+      getDoc(doc(db, 'rooms', cleanCode, 'players', playerUid)),
+    ]);
+
+    if (!roomSnap.exists() || !playerSnap.exists()) {
+      return { canReconnect: false };
+    }
+
+    const room = roomSnap.data() as FirestoreRoomDoc;
+    const player = playerSnap.data() as FirestorePlayerDoc;
+    let submittedChoice: AnswerIndex | null = null;
+
+    if (room.phase === 'QUESTION' && room.currentQuestionIndex >= 0) {
+      try {
+        const answerId = `${room.currentQuestionIndex}_${playerUid}`;
+        const ansSnap = await getDoc(doc(db, 'rooms', cleanCode, 'answers', answerId));
+        if (ansSnap.exists()) {
+          const choice = (ansSnap.data() as FirestoreAnswerDoc).choice;
+          if (choice === 0 || choice === 1 || choice === 2 || choice === 3) {
+            submittedChoice = choice;
+          }
+        }
+      } catch {
+        // ignore non-fatal answer lookup error during reconnect
+      }
+    }
+
+    return {
+      canReconnect: true,
+      room,
+      player,
+      submittedChoice,
+    };
+  } catch {
+    return { canReconnect: false };
+  }
+}
+
+export async function deleteFirebaseRoom(
+  code: string,
+  hostUid: string
+): Promise<void> {
+  if (!isValidRoomCode(code) || !isValidFirebaseId(hostUid)) return;
+  try {
+    const roomRef = doc(db, 'rooms', code);
+    const roomSnap = await getDoc(roomRef);
+    if (!roomSnap.exists()) return;
+    const roomData = roomSnap.data() as FirestoreRoomDoc;
+    if (roomData.hostUid !== hostUid) return;
+
+    const [playersSnap, answersSnap, hostDataSnap, reactionsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'rooms', code, 'players'), where('hostUid', '==', hostUid))),
+      getDocs(query(collection(db, 'rooms', code, 'answers'), where('hostUid', '==', hostUid))),
+      getDocs(query(collection(db, 'rooms', code, 'hostData'), where('hostUid', '==', hostUid))),
+      getDocs(query(collection(db, 'rooms', code, 'reactions'), where('hostUid', '==', hostUid))),
+    ]);
+
+    const childRefs = [
+      ...playersSnap.docs.map((d) => d.ref),
+      ...answersSnap.docs.map((d) => d.ref),
+      ...hostDataSnap.docs.map((d) => d.ref),
+      ...reactionsSnap.docs.map((d) => d.ref),
+    ];
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < childRefs.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const ref of childRefs.slice(i, i + CHUNK_SIZE)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    await deleteDoc(roomRef);
+  } catch (error) {
+    const errCode = (error as { code?: string })?.code;
+    if (errCode === 'not-found' || errCode === 'permission-denied') {
+      return;
+    }
+    console.warn(`Failed to delete room ${code}:`, error);
+  }
+}
+
+export async function cleanupStaleHostRooms(
+  hostUid: string,
+  options?: {
+    excludeCodes?: string[];
+    endedMaxAgeMs?: number;
+    staleMaxAgeMs?: number;
+    maxDeleteCount?: number;
+    nowMs?: number;
+  }
+): Promise<number> {
+  if (!isValidFirebaseId(hostUid)) return 0;
+  const exclude = new Set(options?.excludeCodes ?? []);
+  const endedMaxAgeMs = options?.endedMaxAgeMs ?? 2 * 60 * 60 * 1000;
+  const staleMaxAgeMs = options?.staleMaxAgeMs ?? 4 * 60 * 60 * 1000;
+  const maxDeleteCount = options?.maxDeleteCount ?? 5;
+  const nowMs = options?.nowMs ?? Date.now();
+
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'rooms'), where('hostUid', '==', hostUid), limit(25))
+    );
+    let deleted = 0;
+    for (const d of snap.docs) {
+      if (deleted >= maxDeleteCount) break;
+      const room = d.data() as FirestoreRoomDoc;
+      if (!isValidRoomCode(room.code) || exclude.has(room.code)) continue;
+
+      const updatedMs =
+        room.updatedAt?.toMillis?.() ?? room.createdAt?.toMillis?.() ?? null;
+      if (updatedMs === null) continue;
+
+      const ageMs = nowMs - updatedMs;
+      const thresholdMs =
+        room.phase === 'ENDED' || room.phase === 'SHOWCASE'
+          ? endedMaxAgeMs
+          : staleMaxAgeMs;
+
+      if (ageMs >= thresholdMs) {
+        await deleteFirebaseRoom(room.code, hostUid);
+        deleted += 1;
+      }
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
+}
+
 export async function hostKickFirebasePlayer(params: {
   code: string;
   playerId: string;
@@ -1209,6 +1411,141 @@ export async function updateFirebasePlayerTeam(params: {
   }
 }
 
+export async function updateFirebasePlayerProfile(params: {
+  code: string;
+  uid: string;
+  name: string;
+  avatarId: AvatarId;
+  poseId?: string;
+}): Promise<{ name: string; avatarId: AvatarId; poseId: string }> {
+  const cleanName = sanitizePlayerName(params.name).slice(0, MAX_PLAYER_NAME_LEN);
+  if (!cleanName) {
+    throw new Error('กรุณากรอกชื่อผู้เล่น');
+  }
+  const safePoseId = isValidPoseForAvatar(params.avatarId, params.poseId)
+    ? String(params.poseId)
+    : DEFAULT_POSE_ID;
+  const playerPath = `rooms/${params.code}/players/${params.uid}`;
+  try {
+    serverClock.beginWrite('player');
+    await updateDoc(doc(db, 'rooms', params.code, 'players', params.uid), {
+      name: cleanName,
+      avatarId: params.avatarId,
+      poseId: safePoseId,
+      updatedAt: serverTimestamp(),
+    });
+    serverClock.finishWrite('player');
+    return {
+      name: cleanName,
+      avatarId: params.avatarId,
+      poseId: safePoseId,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, playerPath);
+  }
+}
+
+export async function sendPlayerReaction(params: {
+  code: string;
+  hostUid: string;
+  playerUid: string;
+  playerName: string;
+  emoji: ReactionEmoji;
+  seq: number;
+}): Promise<void> {
+  if (!isValidRoomCode(params.code) || !isValidFirebaseId(params.playerUid)) return;
+  if (!isValidReactionEmoji(params.emoji)) return;
+  const cleanName =
+    sanitizePlayerName(params.playerName).slice(0, MAX_PLAYER_NAME_LEN) || 'ผู้เล่น';
+  const safeSeq = Math.max(1, Math.min(MAX_REACTION_SEQ, Math.round(params.seq)));
+  const reactionPath = `rooms/${params.code}/reactions/${params.playerUid}`;
+  try {
+    await setDoc(doc(db, 'rooms', params.code, 'reactions', params.playerUid), {
+      id: params.playerUid,
+      roomCode: params.code,
+      hostUid: params.hostUid,
+      playerUid: params.playerUid,
+      playerName: cleanName,
+      emoji: params.emoji,
+      seq: safeSeq,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    const errCode = (error as { code?: string })?.code;
+    if (errCode === 'permission-denied' || errCode === 'not-found') {
+      return;
+    }
+    console.warn('Failed to send reaction:', reactionPath, error);
+  }
+}
+
+export function subscribeRoomReactions(
+  code: string,
+  hostUid: string,
+  onReactions: (reactions: RoomReaction[]) => void
+): () => void {
+  const seenSeqByPlayer = new Map<string, number>();
+  let initialized = false;
+
+  const q = query(
+    collection(db, 'rooms', code, 'reactions'),
+    where('hostUid', '==', hostUid),
+    limit(100)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (!initialized) {
+        for (const d of snap.docs) {
+          const data = d.data() as { playerUid?: string; seq?: number };
+          if (data.playerUid && typeof data.seq === 'number') {
+            seenSeqByPlayer.set(data.playerUid, data.seq);
+          }
+        }
+        initialized = true;
+        return;
+      }
+
+      const fresh: RoomReaction[] = [];
+      for (const change of snap.docChanges()) {
+        if (change.type !== 'added' && change.type !== 'modified') continue;
+        const data = change.doc.data() as {
+          id: string;
+          roomCode: string;
+          hostUid: string;
+          playerUid: string;
+          playerName: string;
+          emoji: ReactionEmoji;
+          seq: number;
+          updatedAt?: Timestamp | null;
+        };
+        if (!isValidReactionEmoji(data.emoji)) continue;
+        const prevSeq = seenSeqByPlayer.get(data.playerUid);
+        if (prevSeq === data.seq) continue;
+        seenSeqByPlayer.set(data.playerUid, data.seq);
+        fresh.push({
+          id: data.id,
+          roomCode: data.roomCode,
+          hostUid: data.hostUid,
+          playerUid: data.playerUid,
+          playerName: data.playerName,
+          emoji: data.emoji,
+          seq: data.seq,
+          updatedAtMs: data.updatedAt?.toMillis?.() ?? Date.now(),
+        });
+      }
+
+      if (fresh.length > 0) {
+        onReactions(fresh);
+      }
+    },
+    (error) => {
+      console.warn('Room reactions subscription error:', error);
+    }
+  );
+}
+
 export async function sendPlayerHeartbeat(params: {
   code: string;
   uid: string;
@@ -1377,3 +1714,64 @@ export function subscribePlayerRoom(
     unsubPlayer();
   };
 }
+
+// ===========================================================================
+// MATCH HISTORY (/users/{uid}/matchHistory/{historyId})
+// ===========================================================================
+export async function saveMatchHistoryForUser(
+  uid: string,
+  recordInput: MatchHistoryRecord
+): Promise<MatchHistoryRecord> {
+  const clean = sanitizeMatchHistoryRecord({ ...recordInput, ownerUid: uid });
+  const path = `users/${uid}/matchHistory/${clean.id}`;
+  const ref = doc(db, 'users', uid, 'matchHistory', clean.id);
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      return clean;
+    }
+    await setDoc(ref, {
+      ...clean,
+      createdAt: serverTimestamp(),
+    });
+    return clean;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadMatchHistoryForUser(
+  uid: string
+): Promise<MatchHistoryRecord[]> {
+  const path = `users/${uid}/matchHistory`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'matchHistory'),
+      where('ownerUid', '==', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as MatchHistoryRecord;
+        return sanitizeMatchHistoryRecord({ ...data, id: data.id || d.id, ownerUid: uid });
+      })
+      .sort((a, b) => b.endedAtMs - a.endedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteMatchHistoryForUser(
+  uid: string,
+  historyId: string
+): Promise<void> {
+  const path = `users/${uid}/matchHistory/${historyId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'matchHistory', historyId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

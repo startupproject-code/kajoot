@@ -124,43 +124,48 @@ export interface RoomPublicState {
   topPlayers: PlayerPublic[];
 }
 
-export type ClientMessage =
-  | { type: 'host:create'; quiz: QuizSet }
-  | { type: 'host:reconnect'; code: string; hostToken: string }
-  | { type: 'host:start' }
-  | { type: 'host:reveal' }
-  | { type: 'host:leaderboard' }
-  | { type: 'host:next' }
-  | { type: 'host:end' }
-  | { type: 'host:restart'; quiz?: QuizSet }
-  | { type: 'host:kick'; playerId: string }
-  | { type: 'player:check_room'; code: string }
-  | { type: 'player:join'; code: string; name: string; avatarId: AvatarId; poseId?: string; playerId?: string }
-  | { type: 'player:pose'; poseId: string }
-  | { type: 'player:answer'; choice: AnswerIndex };
+export const REACTION_EMOJIS = ['👏', '🔥', '❤️', '😂', '🎉', '😮'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+export const REACTION_COOLDOWN_MS = 1800;
 
-export type ServerMessage =
-  | { type: 'host:created'; code: string; hostToken: string; state: RoomPublicState }
-  | { type: 'room:state'; state: RoomPublicState; yourPlayerId?: string }
-  | {
-      type: 'room:progress';
-      answeredCount: number;
-      totalPlayers: number;
-      answerCounts: [number, number, number, number];
-      remainingSec: number;
-    }
-  | { type: 'room:tick'; remainingSec: number }
-  | {
-      type: 'player:room_status';
-      code: string;
-      exists: boolean;
-      quizTitle?: string;
-      totalPlayers?: number;
-      maxPlayers: number;
-      isFull?: boolean;
-      phase?: RoomPhase;
-      error?: string;
-    }
-  | { type: 'player:joined'; playerId: string; state: RoomPublicState }
-  | { type: 'player:answer_ack'; choice: AnswerIndex }
-  | { type: 'error'; message: string };
+export interface RoomReaction {
+  id: string;
+  roomCode: string;
+  hostUid: string;
+  playerUid: string;
+  playerName: string;
+  emoji: ReactionEmoji;
+  seq: number;
+  updatedAtMs?: number;
+}
+
+export interface MatchHistoryPlayerSummary {
+  id: string;
+  name: string;
+  team?: TeamId | null;
+  avatarId: AvatarId;
+  poseId?: string;
+  score: number;
+  correctCount: number;
+  bestStreak: number;
+  rank: number;
+}
+
+export interface MatchHistoryRecord {
+  id: string;
+  ownerUid: string;
+  roomCode: string;
+  quizId: string;
+  quizTitle: string;
+  mode: RoomMode;
+  totalQuestions: number;
+  totalPlayers: number;
+  winningTeam: TeamId | 'tie' | null;
+  redScore: number;
+  blueScore: number;
+  topWinnerName: string;
+  topWinnerScore: number;
+  players: MatchHistoryPlayerSummary[];
+  endedAtMs: number;
+}
+

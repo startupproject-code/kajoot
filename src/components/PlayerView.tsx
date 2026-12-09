@@ -6,15 +6,18 @@ import {
   Flame,
   LogIn,
   LogOut,
+  Pencil,
   Swords,
   Trophy,
   Users,
   Volume2,
   VolumeX,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   checkFirebaseRoom,
+  checkPlayerReconnectStatus,
   FirestorePlayerDoc,
   FirestoreRoomDoc,
   getOrCreateGuestPlayerId,
@@ -23,9 +26,11 @@ import {
   markPlayerDisconnected,
   roomDocToPublicState,
   sendPlayerHeartbeat,
+  sendPlayerReaction,
   subscribePlayerRoom,
   submitFirebaseAnswer,
   updateFirebasePlayerPose,
+  updateFirebasePlayerProfile,
   updateFirebasePlayerTeam,
 } from '../firebase/firebaseQuizService';
 import {
@@ -38,15 +43,28 @@ import {
   AvatarId,
   AVATARS,
   MAX_PLAYERS_PER_ROOM,
+  REACTION_COOLDOWN_MS,
+  ReactionEmoji,
   RoomMode,
   RoomPhase,
   TeamId,
 } from '../shared/types';
 import {
+  appendFloatingReactions,
+  FloatingReactionBubble,
+  FLOATING_REACTION_TTL_MS,
+} from '../utils/lobbyTools';
+import {
   PLAYER_BACKGROUND_DISCONNECT_MS,
   PLAYER_HEARTBEAT_INTERVAL_MS,
   PLAYER_HEARTBEAT_JITTER_MS,
 } from '../utils/playerPresenceLogic';
+import {
+  clearActiveRoomFromPlayerSession,
+  readPlayerSession,
+  recordSubmittedChoiceInSession,
+  savePlayerSession,
+} from '../utils/playerSession';
 import { computeNextCountdownTickDelayMs } from '../utils/questionTimerSync';
 import { soundFx } from '../utils/soundFx';
 import { ANSWER_STYLES, AnswerShapeIcon } from './AnswerBadge';
@@ -56,6 +74,7 @@ import { CuteAvatar } from './CuteAvatar';
 import { LeaderboardStage } from './LeaderboardStage';
 import { MediaStage } from './MediaStage';
 import { QrScannerModal } from './QrScannerModal';
+import { PlayerReactionBar, ReactionFloatingStage } from './ReactionOverlay';
 import { TeamBadge, TeamBattleBoard } from './TeamBattleBoard';
 
 interface PlayerViewProps {
@@ -73,24 +92,40 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onBackHome,
 }) => {
   const [guestPlayerId] = useState(() => getOrCreateGuestPlayerId());
+  const initialStoredSession = useMemo(() => readPlayerSession(), []);
   const [step, setStep] = useState<JoinStep>('ENTER_CODE');
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [verifiedHostUid, setVerifiedHostUid] = useState('');
   const [verifiedQuizTitle, setVerifiedQuizTitle] = useState('');
   const [verifiedRoomMode, setVerifiedRoomMode] = useState<RoomMode>('single');
-  const [playerName, setPlayerName] = useState('');
-  const [avatarId, setAvatarId] = useState<AvatarId>('char_01');
-  const [poseId, setPoseId] = useState<string>(DEFAULT_POSE_ID);
+  const [playerName, setPlayerName] = useState(() => initialStoredSession?.name || '');
+  const [avatarId, setAvatarId] = useState<AvatarId>(
+    () => initialStoredSession?.avatarId || 'char_01'
+  );
+  const [poseId, setPoseId] = useState<string>(
+    () => initialStoredSession?.poseId || DEFAULT_POSE_ID
+  );
   const [updatingPose, setUpdatingPose] = useState(false);
   const [updatingTeam, setUpdatingTeam] = useState(false);
   const [poseCooldownRemainingMs, setPoseCooldownRemainingMs] = useState(0);
   const [teamCooldownRemainingMs, setTeamCooldownRemainingMs] = useState(0);
+  const [reactionCooldownRemainingMs, setReactionCooldownRemainingMs] = useState(0);
+  const [localReactions, setLocalReactions] = useState<FloatingReactionBubble[]>([]);
+
+  const [editingLobbyProfile, setEditingLobbyProfile] = useState(false);
+  const [draftLobbyName, setDraftLobbyName] = useState('');
+  const [draftLobbyAvatarId, setDraftLobbyAvatarId] = useState<AvatarId>('char_01');
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const [roomDoc, setRoomDoc] = useState<FirestoreRoomDoc | null>(null);
   const [selfPlayerDoc, setSelfPlayerDoc] = useState<FirestorePlayerDoc | null>(null);
   const [nowMs, setNowMs] = useState(() => getSyncedServerNowMs());
   const [selectedChoice, setSelectedChoice] = useState<AnswerIndex | null>(null);
   const [joiningRoom, setJoiningRoom] = useState(false);
+  const [restoringSession, setRestoringSession] = useState(() => {
+    const cleanInit = initialRoomCode.trim();
+    return /^\d{4}$/.test(cleanInit) || Boolean(initialStoredSession?.roomCode);
+  });
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [checkingRoom, setCheckingRoom] = useState(false);
@@ -113,6 +148,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const poseCooldownUntilRef = useRef(0);
   const lastTeamWriteAtRef = useRef(0);
   const teamCooldownUntilRef = useRef(0);
+  const lastReactionWriteAtRef = useRef(0);
+  const reactionCooldownUntilRef = useRef(0);
+  const reactionSeqRef = useRef(0);
   const lastSoundSecRef = useRef<number | null>(null);
   const lastPhaseRef = useRef<string | null>(null);
   const lastQuestionIdxRef = useRef<number>(-1);
@@ -147,17 +185,115 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   };
 
-  // Auto-check room immediately when opened via QR link ?join=XXXX (No login required!)
+  // Restore existing active session on page refresh or auto-check room via QR link ?join=XXXX
   useEffect(() => {
-    if (
-      !autoCheckedRef.current &&
-      /^\d{4}$/.test(initialRoomCode.trim()) &&
-      step === 'ENTER_CODE'
-    ) {
-      autoCheckedRef.current = true;
-      void verifyAndProceedToProfile(initialRoomCode.trim());
+    if (autoCheckedRef.current || step !== 'ENTER_CODE') {
+      return;
     }
-  }, [initialRoomCode, step]);
+    autoCheckedRef.current = true;
+
+    const cleanInitial = initialRoomCode.trim();
+    const hasInitialCode = /^\d{4}$/.test(cleanInitial);
+    const stored = readPlayerSession();
+    const candidateReconnectCode = hasInitialCode
+      ? cleanInitial
+      : stored?.roomCode || '';
+
+    if (!candidateReconnectCode) {
+      setRestoringSession(false);
+      return;
+    }
+
+    let cancelled = false;
+    setRestoringSession(true);
+
+    const tryRestoreOrPrompt = async () => {
+      try {
+        const status = await checkPlayerReconnectStatus(
+          candidateReconnectCode,
+          guestPlayerId
+        );
+        if (cancelled) return;
+
+        if (status.canReconnect && status.room && status.player) {
+          const restoredChoices = new Map<number, AnswerIndex>();
+          if (stored && stored.roomCode === status.room.code) {
+            for (const [k, v] of Object.entries(stored.submittedChoices)) {
+              const idx = Number(k);
+              if (Number.isInteger(idx) && idx >= 0) {
+                restoredChoices.set(idx, v);
+              }
+            }
+          }
+          if (
+            status.room.phase === 'QUESTION' &&
+            status.room.currentQuestionIndex >= 0 &&
+            (status.submittedChoice === 0 ||
+              status.submittedChoice === 1 ||
+              status.submittedChoice === 2 ||
+              status.submittedChoice === 3)
+          ) {
+            restoredChoices.set(status.room.currentQuestionIndex, status.submittedChoice);
+          }
+
+          submittedChoicesRef.current = restoredChoices;
+          lastQuestionIdxRef.current = status.room.currentQuestionIndex;
+          setSelectedChoice(
+            restoredChoices.get(status.room.currentQuestionIndex) ?? null
+          );
+
+          hadJoinedSelfRef.current = true;
+          intentionalLeaveRef.current = false;
+          setRoomCode(status.room.code);
+          setVerifiedHostUid(status.room.hostUid);
+          setVerifiedQuizTitle(status.room.quizTitle || '');
+          setVerifiedRoomMode(status.room.mode === 'team' ? 'team' : 'single');
+          setPlayerName(status.player.name);
+          setAvatarId(status.player.avatarId);
+          setPoseId(status.player.poseId || DEFAULT_POSE_ID);
+          setRoomDoc(status.room);
+          setSelfPlayerDoc(status.player);
+
+          savePlayerSession({
+            roomCode: status.room.code,
+            hostUid: status.room.hostUid,
+            name: status.player.name,
+            avatarId: status.player.avatarId,
+            poseId: status.player.poseId || DEFAULT_POSE_ID,
+            submittedChoices: Object.fromEntries(
+              Array.from(restoredChoices.entries()).map(([k, v]) => [String(k), v])
+            ),
+          });
+
+          if (status.room.phase !== 'ENDED') {
+            void sendPlayerHeartbeat({
+              code: status.room.code,
+              uid: guestPlayerId,
+            }).catch(() => undefined);
+          }
+
+          setStep('IN_ROOM');
+          return;
+        }
+
+        if (stored?.roomCode) {
+          clearActiveRoomFromPlayerSession();
+        }
+        if (hasInitialCode) {
+          await verifyAndProceedToProfile(cleanInitial);
+        }
+      } finally {
+        if (!cancelled) {
+          setRestoringSession(false);
+        }
+      }
+    };
+
+    void tryRestoreOrPrompt();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRoomCode, step, guestPlayerId]);
 
   // Subscribe to Firestore Room + Self Player Document while IN_ROOM
   useEffect(() => {
@@ -176,11 +312,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         if (nextSelf) {
           hadJoinedSelfRef.current = true;
           setSelfPlayerDoc(nextSelf);
+          setPlayerName(nextSelf.name);
+          setAvatarId(nextSelf.avatarId);
           if (nextSelf.poseId) {
             setPoseId(nextSelf.poseId);
           }
         } else if (hadJoinedSelfRef.current) {
           hadJoinedSelfRef.current = false;
+          clearActiveRoomFromPlayerSession();
           setSelfPlayerDoc(null);
           setRoomDoc(null);
           setStep('ENTER_CODE');
@@ -193,6 +332,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       },
       onMissing: () => {
         hadJoinedSelfRef.current = false;
+        clearActiveRoomFromPlayerSession();
         setErrorMsg('ห้องแข่งขันนี้ถูกปิดแล้ว');
         setStep('ENTER_CODE');
         setRoomDoc(null);
@@ -257,6 +397,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         setPlayerName(profile.name);
         setAvatarId(profile.avatarId);
         setPoseId(profile.poseId);
+        savePlayerSession({
+          roomCode: nextCode,
+          hostUid: res.hostUid,
+          name: profile.name,
+          avatarId: profile.avatarId,
+          poseId: profile.poseId,
+          submittedChoices: {},
+        });
         setSelfPlayerDoc(null);
         setRoomDoc(null);
         setRoomCode(nextCode);
@@ -432,6 +580,34 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => window.clearInterval(timer);
   }, [isTeamCooldownActive]);
 
+  // Emoji reaction cooldown & local bubble cleanup
+  const isReactionCooldownActive = reactionCooldownRemainingMs > 0;
+  useEffect(() => {
+    if (!isReactionCooldownActive) return;
+    const timer = window.setInterval(() => {
+      const remaining = Math.max(0, reactionCooldownUntilRef.current - Date.now());
+      setReactionCooldownRemainingMs(remaining);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [isReactionCooldownActive]);
+
+  useEffect(() => {
+    if (localReactions.length === 0) return;
+    const timer = window.setTimeout(() => {
+      setLocalReactions((prev) =>
+        appendFloatingReactions(prev, [], Date.now())
+      );
+    }, FLOATING_REACTION_TTL_MS + 100);
+    return () => window.clearTimeout(timer);
+  }, [localReactions]);
+
+  // Close lobby profile editor automatically if host advances phase out of LOBBY
+  useEffect(() => {
+    if (roomDoc?.phase !== 'LOBBY' && editingLobbyProfile) {
+      setEditingLobbyProfile(false);
+    }
+  }, [roomDoc?.phase, editingLobbyProfile]);
+
   const roomState = useMemo(() => {
     if (!roomDoc) return null;
     return roomDocToPublicState(roomDoc, nowMs);
@@ -495,6 +671,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     try {
       hadJoinedSelfRef.current = false;
       intentionalLeaveRef.current = false;
+      submittedChoicesRef.current.clear();
       await joinFirebaseRoom({
         code: roomCode,
         hostUid: verifiedHostUid,
@@ -502,6 +679,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         name: cleanName,
         avatarId,
         poseId,
+      });
+      savePlayerSession({
+        roomCode,
+        hostUid: verifiedHostUid,
+        name: cleanName,
+        avatarId,
+        poseId,
+        submittedChoices: {},
       });
       setStep('IN_ROOM');
     } catch (err) {
@@ -529,6 +714,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setPoseId(nextPoseId);
 
     if (!roomDoc?.code) return;
+    savePlayerSession({
+      roomCode: roomDoc.code,
+      hostUid: roomDoc.hostUid || verifiedHostUid,
+      name: playerProfileRef.current.name,
+      avatarId: activeAvatar,
+      poseId: nextPoseId,
+    });
     setUpdatingPose(true);
     try {
       await updateFirebasePlayerPose({
@@ -576,6 +768,103 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   };
 
+  const handleOpenLobbyProfileEditor = () => {
+    setDraftLobbyName((selfPlayerDoc?.name || playerName).trim());
+    setDraftLobbyAvatarId(selfPlayerDoc?.avatarId ?? avatarId);
+    setErrorMsg(null);
+    setEditingLobbyProfile(true);
+  };
+
+  const handleSaveLobbyProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roomDoc?.code || roomDoc.phase !== 'LOBBY' || savingProfile) return;
+    const cleanName = draftLobbyName.trim();
+    if (!cleanName) {
+      setErrorMsg('กรุณากรอกชื่อผู้เล่น');
+      return;
+    }
+
+    const currentAvatar = selfPlayerDoc?.avatarId ?? avatarId;
+    const currentPose = selfPlayerDoc?.poseId ?? poseId;
+    const nextPoseId =
+      draftLobbyAvatarId !== currentAvatar ? DEFAULT_POSE_ID : currentPose;
+
+    setSavingProfile(true);
+    setErrorMsg(null);
+    try {
+      const updated = await updateFirebasePlayerProfile({
+        code: roomDoc.code,
+        uid: guestPlayerId,
+        name: cleanName,
+        avatarId: draftLobbyAvatarId,
+        poseId: nextPoseId,
+      });
+      setPlayerName(updated.name);
+      setAvatarId(updated.avatarId);
+      setPoseId(updated.poseId);
+      savePlayerSession({
+        roomCode: roomDoc.code,
+        hostUid: roomDoc.hostUid || verifiedHostUid,
+        name: updated.name,
+        avatarId: updated.avatarId,
+        poseId: updated.poseId,
+      });
+      setEditingLobbyProfile(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกชื่อหรือตัวละครได้'
+      );
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleSendReaction = (emoji: ReactionEmoji) => {
+    if (!roomDoc?.code || roomDoc.phase === 'QUESTION') return;
+    const now = Date.now();
+    if (now - lastReactionWriteAtRef.current < REACTION_COOLDOWN_MS) {
+      return;
+    }
+    soundFx.unlock();
+    soundFx.playReactionPop();
+
+    lastReactionWriteAtRef.current = now;
+    reactionCooldownUntilRef.current = now + REACTION_COOLDOWN_MS;
+    setReactionCooldownRemainingMs(REACTION_COOLDOWN_MS);
+    reactionSeqRef.current += 1;
+
+    const seq = reactionSeqRef.current;
+    const hostUid = roomDoc.hostUid || verifiedHostUid;
+    const displayName = playerProfileRef.current.name;
+
+    setLocalReactions((prev) =>
+      appendFloatingReactions(
+        prev,
+        [
+          {
+            id: guestPlayerId,
+            roomCode: roomDoc.code,
+            hostUid,
+            playerUid: guestPlayerId,
+            playerName: displayName,
+            emoji,
+            seq,
+          },
+        ],
+        now
+      )
+    );
+
+    void sendPlayerReaction({
+      code: roomDoc.code,
+      hostUid,
+      playerUid: guestPlayerId,
+      playerName: displayName,
+      emoji,
+      seq,
+    });
+  };
+
   const handleAnswer = (choice: AnswerIndex) => {
     if (!roomState || roomState.phase !== 'QUESTION' || selectedChoice !== null) {
       return;
@@ -585,6 +874,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     const qIdx = roomState.currentQuestionIndex;
     submittedChoicesRef.current.set(qIdx, choice);
     setSelectedChoice(choice);
+    recordSubmittedChoiceInSession(roomState.code, qIdx, choice);
 
     const hostUid = roomDoc?.hostUid || verifiedHostUid;
     void submitFirebaseAnswer({
@@ -602,6 +892,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const handleLeaveRoom = () => {
     intentionalLeaveRef.current = true;
+    clearActiveRoomFromPlayerSession();
     const session = activeSessionRef.current;
     activeSessionRef.current = null;
     if (session && session.phase !== 'ENDED' && session.phase !== 'SHOWCASE') {
@@ -618,6 +909,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   // STEP 1: ENTER 4-DIGIT ROOM CODE OR SCAN QR (NO SIGN-IN REQUIRED)
   // =========================================================================
   if (step === 'ENTER_CODE') {
+    if (restoringSession) {
+      return (
+        <div className="min-h-[100dvh] bg-slate-900 text-white flex items-center justify-center p-4">
+          <div className="text-center space-y-2">
+            <div className="w-8 h-8 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin mx-auto" />
+            <p className="text-sm text-slate-300">กำลังเชื่อมต่อห้องแข่งขันเดิมของคุณ...</p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-[100dvh] bg-slate-50 text-slate-900 flex flex-col">
         <header className="px-4 sm:px-8 py-3.5 sm:py-4 flex items-center justify-between border-b border-slate-200 bg-white">
@@ -846,8 +1148,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     <div
       className={`${
         isQuestionPhase ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
-      } bg-slate-900 text-slate-100 flex flex-col`}
+      } bg-slate-900 text-slate-100 flex flex-col relative`}
     >
+      {roomState.phase !== 'QUESTION' && (
+        <ReactionFloatingStage reactions={localReactions} />
+      )}
+
       {/* Compact Player Top Bar */}
       <header className="shrink-0 border-b border-slate-800 bg-slate-950/75 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -938,13 +1244,24 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <div className="text-sm font-semibold text-indigo-300">
                   เข้าห้อง {roomState.code} เรียบร้อยแล้ว!
                 </div>
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-white">
                   สวัสดี {me?.name || playerName}
                 </h1>
+                <div className="pt-0.5 flex justify-center">
+                  <button
+                    type="button"
+                    data-testid="player-edit-profile-btn"
+                    onClick={handleOpenLobbyProfileEditor}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>แก้ไขชื่อ / ตัวละคร</span>
+                  </button>
+                </div>
                 {roomState.mode === 'team' && (
                   <div className="pt-1 flex justify-center">
                     {me?.team ? (
@@ -1083,9 +1400,99 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 </span>
               </div>
             </div>
+
+            <PlayerReactionBar
+              onSend={handleSendReaction}
+              cooldownRemainingMs={reactionCooldownRemainingMs}
+              disabled={!me}
+            />
           </main>
         );
       })()}
+
+      {/* INLINE LOBBY NAME & AVATAR EDITOR MODAL */}
+      {roomState.phase === 'LOBBY' && editingLobbyProfile && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+          onClick={() => !savingProfile && setEditingLobbyProfile(false)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="lobby-profile-edit-title"
+            data-testid="player-edit-profile-modal"
+            onSubmit={handleSaveLobbyProfile}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-3xl bg-white text-slate-900 border border-slate-200 p-5 sm:p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                id="lobby-profile-edit-title"
+                className="text-lg font-extrabold text-slate-900"
+              >
+                แก้ไขชื่อและตัวละครในห้องรอคอย
+              </h2>
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={() => setEditingLobbyProfile(false)}
+                aria-label="ปิดหน้าต่างแก้ไขโปรไฟล์"
+                className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label
+                htmlFor="lobby-edit-name-input"
+                className="block text-xs font-bold text-slate-600 mb-1.5"
+              >
+                ชื่อเล่นผู้เล่น (สูงสุด 24 ตัวอักษร)
+              </label>
+              <input
+                id="lobby-edit-name-input"
+                data-testid="player-edit-name-input"
+                type="text"
+                maxLength={24}
+                value={draftLobbyName}
+                onChange={(e) => setDraftLobbyName(e.target.value)}
+                placeholder="พิมพ์ชื่อเล่นของคุณ..."
+                className="w-full px-4 py-3 rounded-xl border border-slate-300 bg-white text-slate-900 font-bold text-base focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs font-bold text-slate-600">
+                เลือกตัวละคร ({AVATARS.find((a) => a.id === draftLobbyAvatarId)?.name ?? ''})
+              </span>
+              <AvatarPicker
+                value={draftLobbyAvatarId}
+                onChange={setDraftLobbyAvatarId}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={() => setEditingLobbyProfile(false)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                data-testid="player-save-profile-btn"
+                disabled={savingProfile}
+                className="min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold text-sm"
+              >
+                {savingProfile ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนแปลง'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* ACTIVE QUESTION PAD — FITS 100dvh MOBILE SCREEN WITHOUT SCROLLING */}
       {isQuestionPhase && q && (
@@ -1204,6 +1611,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               </div>
             )}
           </div>
+          <div className="w-full">
+            <PlayerReactionBar
+              onSend={handleSendReaction}
+              cooldownRemainingMs={reactionCooldownRemainingMs}
+              disabled={!me}
+            />
+          </div>
           <p className="text-sm text-slate-400">
             รอ Moderator แสดงตารางจัดอันดับสด...
           </p>
@@ -1238,6 +1652,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             mode={roomState.mode}
             highlightPlayerId={guestPlayerId}
             darkSurface={true}
+          />
+
+          <PlayerReactionBar
+            onSend={handleSendReaction}
+            cooldownRemainingMs={reactionCooldownRemainingMs}
+            disabled={!me}
           />
         </main>
       )}
@@ -1276,6 +1696,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               </p>
             </div>
           </div>
+
+          <div className="w-full mt-4">
+            <PlayerReactionBar
+              onSend={handleSendReaction}
+              cooldownRemainingMs={reactionCooldownRemainingMs}
+              disabled={!me}
+            />
+          </div>
         </main>
       )}
 
@@ -1296,7 +1724,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               className="rounded-3xl bg-indigo-950/60 border border-indigo-500/60 p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-4"
             >
               <div className="flex items-center gap-4">
-                <CuteAvatar avatarId={me.avatarId} size={64} className="ring-4 ring-indigo-400" />
+                <CuteAvatar
+                  avatarId={me.avatarId}
+                  poseId={me.poseId || poseId}
+                  size={64}
+                  className="ring-4 ring-indigo-400"
+                />
                 <div>
                   <div className="text-xs font-bold text-indigo-300">สรุปผลงานของคุณ</div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1346,10 +1779,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             darkSurface={true}
           />
 
+          <PlayerReactionBar
+            onSend={handleSendReaction}
+            cooldownRemainingMs={reactionCooldownRemainingMs}
+            disabled={!me}
+          />
+
           <div className="flex justify-center pt-2 pb-6">
             <button
               type="button"
-              onClick={onBackHome}
+              onClick={() => {
+                clearActiveRoomFromPlayerSession();
+                onBackHome();
+              }}
               className="min-h-[44px] px-6 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-bold inline-flex items-center gap-2"
             >
               <ArrowLeft className="w-4 h-4" />

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CARRY_OVER_CONFIRM_TIMEOUT_MS,
   PLAYER_DISCONNECTED_GRACE_MS,
   PLAYER_STALE_TIMEOUT_MS,
   PlayerPresenceTracker,
@@ -31,7 +32,7 @@ function makePlayer(overrides: Partial<PresencePlayerLike> = {}): PresencePlayer
 }
 
 describe('playerPresenceLogic', () => {
-  it('immediately removes explicitly disconnected players after short grace window', () => {
+  it('keeps disconnected players through the 8s refresh grace window before pruning', () => {
     const tracker = new PlayerPresenceTracker();
     const p1 = makePlayer({ id: 'p_1', connected: true, updatedAt: 1000 });
     const p2 = makePlayer({ id: 'p_2', connected: true, updatedAt: 1000 });
@@ -39,11 +40,12 @@ describe('playerPresenceLogic', () => {
     tracker.syncSnapshot([p1, p2], [], 1000);
     assert.deepEqual(tracker.getDisconnectedPlayerIds([p1, p2], 'LOBBY', 1000), []);
 
-    // p2 closes app / switches away -> sets connected: false
+    // p2 closes app / refreshes -> sets connected: false
     const p2Closed = makePlayer({ id: 'p_2', connected: false, updatedAt: 2000 });
     tracker.syncSnapshot([p1, p2Closed], [], 2000);
 
-    // Within grace period -> not removed yet
+    // Within 8s grace period (e.g. 5s during mobile F5 refresh) -> NOT removed yet
+    assert.ok(PLAYER_DISCONNECTED_GRACE_MS >= 8000);
     assert.deepEqual(
       tracker.getDisconnectedPlayerIds([p1, p2Closed], 'LOBBY', 2000 + PLAYER_DISCONNECTED_GRACE_MS - 100),
       []
@@ -64,12 +66,75 @@ describe('playerPresenceLogic', () => {
     const p1Hidden = makePlayer({ id: 'p_1', connected: false, updatedAt: 2000 });
     tracker.syncSnapshot([p1Hidden], [], 2000);
 
-    const p1Returned = makePlayer({ id: 'p_1', connected: true, updatedAt: 2500 });
-    tracker.syncSnapshot([p1Returned], [], 2500);
+    const p1Returned = makePlayer({ id: 'p_1', connected: true, updatedAt: 5500 });
+    tracker.syncSnapshot([p1Returned], [], 5500);
 
     assert.deepEqual(
-      tracker.getDisconnectedPlayerIds([p1Returned], 'LOBBY', 2500 + PLAYER_DISCONNECTED_GRACE_MS + 500),
+      tracker.getDisconnectedPlayerIds([p1Returned], 'LOBBY', 5500 + PLAYER_DISCONNECTED_GRACE_MS + 500),
       []
+    );
+  });
+
+  it('prunes unconfirmed carried-over ghost players quickly while keeping live players who follow', () => {
+    const tracker = new PlayerPresenceTracker();
+    const livePlayer = makePlayer({ id: 'p_live', connected: true, updatedAt: 1000 });
+    const closedGhost = makePlayer({ id: 'p_ghost', connected: true, updatedAt: 1000 });
+
+    tracker.markCarriedOverPlayers(['p_live', 'p_ghost']);
+    // Initial snapshot when room opens with carried-over seed docs
+    tracker.syncSnapshot([livePlayer, closedGhost], [], 1000);
+    assert.equal(tracker.isAwaitingCarryOver('p_live'), true);
+    assert.equal(tracker.isAwaitingCarryOver('p_ghost'), true);
+
+    // Live player's browser follows nextRoomCode -> joinFirebaseRoom updates updatedAt
+    const liveConfirmed = makePlayer({ id: 'p_live', connected: true, updatedAt: 2200 });
+    tracker.syncSnapshot([liveConfirmed, closedGhost], [], 2200);
+    assert.equal(tracker.isAwaitingCarryOver('p_live'), false);
+    assert.equal(tracker.isAwaitingCarryOver('p_ghost'), true);
+
+    // Before 8s carry-over confirm timeout -> neither pruned
+    assert.deepEqual(
+      tracker.getDisconnectedPlayerIds(
+        [liveConfirmed, closedGhost],
+        'LOBBY',
+        1000 + CARRY_OVER_CONFIRM_TIMEOUT_MS - 100
+      ),
+      []
+    );
+
+    // At 8s carry-over confirm timeout -> closed ghost pruned well before 25s stale timeout
+    assert.deepEqual(
+      tracker.getDisconnectedPlayerIds(
+        [liveConfirmed, closedGhost],
+        'LOBBY',
+        1000 + CARRY_OVER_CONFIRM_TIMEOUT_MS
+      ),
+      ['p_ghost']
+    );
+  });
+
+  it('does NOT confirm carried-over ghost just because initial snapshot lacked updatedAt first', () => {
+    const tracker = new PlayerPresenceTracker();
+    tracker.markCarriedOverPlayers(['p_ghost']);
+
+    // Pre-snapshot before serverTimestamp resolves (updatedAt: null)
+    const ghostPending = makePlayer({ id: 'p_ghost', connected: true, updatedAt: null });
+    tracker.syncSnapshot([ghostPending], [], 1000);
+    assert.equal(tracker.isAwaitingCarryOver('p_ghost'), true);
+
+    // Server resolves seed batch timestamp T0 (not a real player reconnect!)
+    const ghostSeedResolved = makePlayer({ id: 'p_ghost', connected: true, updatedAt: 1050 });
+    tracker.syncSnapshot([ghostSeedResolved], [], 1050);
+    assert.equal(tracker.isAwaitingCarryOver('p_ghost'), true);
+
+    // Still pruned after CARRY_OVER_CONFIRM_TIMEOUT_MS
+    assert.deepEqual(
+      tracker.getDisconnectedPlayerIds(
+        [ghostSeedResolved],
+        'LOBBY',
+        1000 + CARRY_OVER_CONFIRM_TIMEOUT_MS
+      ),
+      ['p_ghost']
     );
   });
 
