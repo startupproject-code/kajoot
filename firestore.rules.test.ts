@@ -607,6 +607,59 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     );
     assert.equal(badHistoryTeam.ok, false);
   });
+
+  it('supports Thai UTF-8 text within UI char limits in rules and clamps QUESTION payloads safely', async () => {
+    const {
+      getUtf8ByteLength,
+      truncateUtf8Bytes,
+      MAX_MEDIA_URL_LEN,
+      MAX_PLAYER_NAME_LEN,
+      MAX_TEAM_NAME_LEN,
+      MAX_QUESTION_TEXT_LEN,
+      MAX_OPTION_TEXT_LEN,
+    } = await import('./src/shared/firebaseValidation');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    // Default Thai team name "ทีมน้ำเงิน" is 10 JS chars but 30 UTF-8 bytes
+    assert.equal(getUtf8ByteLength('ทีมน้ำเงิน'), 30);
+    // Max 24 Thai/emoji chars can reach up to 96 UTF-8 bytes
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_TEAM_NAME_LEN)), 72);
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_PLAYER_NAME_LEN)), 72);
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_QUESTION_TEXT_LEN)), 1500);
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_OPTION_TEXT_LEN)), 600);
+
+    for (const text of [rulesText, prodRules]) {
+      assert.match(text, /names\.red\.size\(\) <= 96/);
+      assert.match(text, /names\.blue\.size\(\) <= 96/);
+      assert.match(text, /q\.text\.size\(\) <= 2000/);
+      assert.match(text, /q\.options\[0\]\.size\(\) <= 800/);
+      assert.match(text, /data\.quizTitle\.size\(\) <= 480/);
+      assert.match(text, /data\.leaderboard\[0\]\.name\.size\(\) <= 96/);
+    }
+
+    // Long Thai video URL query stays within Firestore 2048-byte bound
+    const longThaiVideoUrl = `https://example.com/video.mp4?title=${'ก'.repeat(900)}`;
+    const clampedUrl = truncateUtf8Bytes(longThaiVideoUrl, MAX_MEDIA_URL_LEN);
+    assert.ok(getUtf8ByteLength(clampedUrl) <= MAX_MEDIA_URL_LEN);
+
+    // buildPublicQuestionPayload never emits empty strings, invalid timeLimitSec, or correctIndex during QUESTION
+    const publicQ = buildPublicQuestionPayload(
+      {
+        id: 'q_thai_long',
+        text: '   ',
+        options: ['', '  ', 'ค'.repeat(250), 'ง'],
+        correctIndex: 9 as unknown as 0,
+        timeLimitSec: 0,
+        videoUrl: longThaiVideoUrl,
+      },
+      'QUESTION'
+    );
+    assert.equal(publicQ.text, 'คำถาม');
+    assert.equal(publicQ.options[0], 'ตัวเลือก A');
+    assert.equal(publicQ.options[1], 'ตัวเลือก B');
+    assert.equal(publicQ.options[2].length, MAX_OPTION_TEXT_LEN);
+    assert.equal(publicQ.timeLimitSec, 20);
+    assert.ok(getUtf8ByteLength(publicQ.videoUrl || '') <= MAX_MEDIA_URL_LEN);
+    assert.equal('correctIndex' in publicQ, false);
+  });
 });
-
-

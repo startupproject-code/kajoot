@@ -260,6 +260,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const [equalizingTeams, setEqualizingTeams] = useState(false);
   const [changingLobbyQuiz, setChangingLobbyQuiz] = useState(false);
   const [switchingLobbyMode, setSwitchingLobbyMode] = useState(false);
+  const [startingGame, setStartingGame] = useState(false);
   const [lobbyPlayerSearch, setLobbyPlayerSearch] = useState('');
   const [liveReactions, setLiveReactions] = useState<FloatingReactionBubble[]>([]);
   const [matchHistory, setMatchHistory] = useState<MatchHistoryRecord[]>([]);
@@ -276,6 +277,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const savedCurrentRoomHistoryRef = useRef(false);
   const revealingQuestionRef = useRef<number | null>(null);
   const rebalancingTeamsRef = useRef(false);
+  const startingGameRef = useRef(false);
   const presenceTrackerRef = useRef<PlayerPresenceTracker>(new PlayerPresenceTracker());
   const pendingCarriedPlayerIdsRef = useRef<string[]>([]);
   const pruningIdsRef = useRef<Set<string>>(new Set());
@@ -453,6 +455,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     }
     pruningIdsRef.current.clear();
     savedCurrentRoomHistoryRef.current = false;
+    startingGameRef.current = false;
+    setStartingGame(false);
     setLobbyPlayerSearch('');
     setLiveReactions([]);
     lastSweepTickAtRef.current = Date.now();
@@ -600,7 +604,13 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
 
   // Sync live players & answer counts to Firestore room doc
   useEffect(() => {
-    if (!activeRoomCode || !roomDoc || roomDoc.phase === 'ENDED' || roomDoc.phase === 'SHOWCASE') {
+    if (
+      !activeRoomCode ||
+      !roomDoc ||
+      roomDoc.phase === 'ENDED' ||
+      roomDoc.phase === 'SHOWCASE' ||
+      startingGame
+    ) {
       return;
     }
     const qIdx = roomDoc.currentQuestionIndex;
@@ -657,7 +667,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       roomDoc.phase !== 'LOBBY' ||
       roomDoc.mode !== 'team' ||
       playersDocs.length === 0 ||
-      rebalancingTeamsRef.current
+      rebalancingTeamsRef.current ||
+      startingGame
     ) {
       return;
     }
@@ -704,7 +715,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       qIdx
     );
     const allAnswered = playersDocs.length > 0 && uniquePlayersAnswered >= playersDocs.length;
-    const expired = Boolean(roomDoc.questionEndsAt && nowMs >= roomDoc.questionEndsAt);
+    const currentSyncedMs = getSyncedServerNowMs();
+    const expired = Boolean(roomDoc.questionEndsAt && currentSyncedMs >= roomDoc.questionEndsAt);
 
     if (allAnswered || expired) {
       revealingQuestionRef.current = qIdx;
@@ -1298,6 +1310,60 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     }
   };
 
+  const handleStartGameFromLobby = async () => {
+    soundFx.unlock();
+    if (!activeRoomCode || !activeLiveQuiz || !roomDoc || roomDoc.phase !== 'LOBBY') return;
+    if (startingGameRef.current) return;
+
+    if (!activeLiveQuiz.questions || activeLiveQuiz.questions.length === 0) {
+      setRoomError('ชุดคำถามนี้ยังไม่มีข้อคำถาม กรุณาเลือกชุดคำถามอื่นก่อนเริ่มเกม');
+      return;
+    }
+
+    startingGameRef.current = true;
+    setStartingGame(true);
+    setRoomError(null);
+    lastHostBatchWriteAtRef.current = Date.now();
+
+    try {
+      let readyPlayers = latestPresenceContextRef.current.playersDocs;
+      const currentMode = roomDoc.mode === 'team' ? 'team' : 'single';
+      if (currentMode === 'team') {
+        if (
+          teamArrangeMode === 'equalization' &&
+          computeTeamRebalanceUpdates(readyPlayers).length > 0
+        ) {
+          readyPlayers = await hostRebalanceTeamsInLobby({
+            code: activeRoomCode,
+            players: readyPlayers,
+          });
+        } else if (computeMissingTeamAssignments(readyPlayers).length > 0) {
+          readyPlayers = await hostAssignMissingTeamsInLobby({
+            code: activeRoomCode,
+            players: readyPlayers,
+          });
+        }
+      }
+
+      await hostStartOrAdvanceQuestion({
+        code: activeRoomCode,
+        quiz: activeLiveQuiz,
+        questionIndex: 0,
+        players: readyPlayers,
+      });
+      setNowMs(getSyncedServerNowMs());
+    } catch (err) {
+      setRoomError(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถเริ่มเกมได้ กรุณาลองกดเริ่มเกมใหม่อีกครั้ง'
+      );
+    } finally {
+      startingGameRef.current = false;
+      setStartingGame(false);
+    }
+  };
+
   const handleDeleteMatchHistory = async (historyId: string) => {
     if (!user) return;
     await deleteMatchHistoryForUser(user.uid, historyId);
@@ -1501,7 +1567,11 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         </header>
 
         {roomError && (
-          <div className="mx-auto mt-4 max-w-2xl rounded-xl bg-red-950 border border-red-500 px-4 py-3 text-sm text-red-200">
+          <div
+            role="alert"
+            data-testid="host-room-error"
+            className="mx-auto mt-4 max-w-2xl rounded-xl bg-red-950 border border-red-500 px-4 py-3 text-sm text-red-200"
+          >
             {roomError}
           </div>
         )}
@@ -1720,40 +1790,22 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <button
                   type="button"
                   data-testid="host-start-game"
-                  onClick={() => {
-                    soundFx.unlock();
-                    lastHostBatchWriteAtRef.current = Date.now();
-                    const runStart = async () => {
-                      let readyPlayers = playersDocs;
-                      if (roomState.mode === 'team') {
-                        if (
-                          teamArrangeMode === 'equalization' &&
-                          computeTeamRebalanceUpdates(playersDocs).length > 0
-                        ) {
-                          readyPlayers = await hostRebalanceTeamsInLobby({
-                            code: activeRoomCode,
-                            players: playersDocs,
-                          });
-                        } else if (computeMissingTeamAssignments(playersDocs).length > 0) {
-                          readyPlayers = await hostAssignMissingTeamsInLobby({
-                            code: activeRoomCode,
-                            players: playersDocs,
-                          });
-                        }
-                      }
-                      await hostStartOrAdvanceQuestion({
-                        code: activeRoomCode,
-                        quiz: activeLiveQuiz,
-                        questionIndex: 0,
-                        players: readyPlayers,
-                      });
-                    };
-                    void runStart();
-                  }}
-                  className="min-h-[44px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-indigo-600/25 transition-colors whitespace-nowrap"
+                  disabled={
+                    startingGame ||
+                    launchingRoom ||
+                    switchingLobbyMode ||
+                    changingLobbyQuiz ||
+                    equalizingTeams
+                  }
+                  onClick={() => void handleStartGameFromLobby()}
+                  className="min-h-[44px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-indigo-600/25 transition-colors whitespace-nowrap"
                 >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>เริ่มเกมเลย!</span>
+                  {startingGame ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Play className="w-4 h-4 fill-current" />
+                  )}
+                  <span>{startingGame ? 'กำลังเริ่มเกม...' : 'เริ่มเกมเลย!'}</span>
                 </button>
               </div>
             </section>
@@ -2415,19 +2467,44 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <button
                   type="button"
                   data-testid="host-next-question-btn"
+                  disabled={startingGame}
                   onClick={() => {
+                    if (startingGameRef.current) return;
+                    startingGameRef.current = true;
+                    setStartingGame(true);
+                    setRoomError(null);
                     lastHostBatchWriteAtRef.current = Date.now();
                     void hostStartOrAdvanceQuestion({
                       code: activeRoomCode,
                       quiz: activeLiveQuiz,
                       questionIndex: roomState.currentQuestionIndex + 1,
                       players: playersDocs,
-                    });
+                    })
+                      .then(() => {
+                        setNowMs(getSyncedServerNowMs());
+                      })
+                      .catch((err) => {
+                        setRoomError(
+                          err instanceof Error
+                            ? err.message
+                            : 'ไม่สามารถไปคำถามข้อถัดไปได้ กรุณาลองใหม่อีกครั้ง'
+                        );
+                      })
+                      .finally(() => {
+                        startingGameRef.current = false;
+                        setStartingGame(false);
+                      });
                   }}
-                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm inline-flex items-center gap-2 shrink-0"
+                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold text-sm inline-flex items-center gap-2 shrink-0"
                 >
-                  <span>ข้อถัดไป</span>
-                  <ArrowRight className="w-4 h-4" />
+                  {startingGame ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <>
+                      <span>ข้อถัดไป</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
                 </button>
               </div>
             </div>

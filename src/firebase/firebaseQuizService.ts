@@ -677,76 +677,142 @@ export async function syncHostRoomStats(params: {
   }
 }
 
+function toSafeNonNegativeInt(value: unknown, fallback = 0): number {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : fallback;
+}
+
+function isFirestoreNotFoundError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'not-found' || code === 'firestore/not-found';
+}
+
+async function filterExistingPlayersInRoom(
+  code: string,
+  players: FirestorePlayerDoc[]
+): Promise<FirestorePlayerDoc[]> {
+  if (players.length === 0) return [];
+  const checks = await Promise.all(
+    players.map(async (p) => {
+      try {
+        const snap = await getDoc(doc(db, 'rooms', code, 'players', p.id));
+        return snap.exists() ? (snap.data() as FirestorePlayerDoc) : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  return checks.filter((p): p is FirestorePlayerDoc => p !== null);
+}
+
 export async function hostRebalanceTeamsInLobby(params: {
   code: string;
   players: FirestorePlayerDoc[];
 }): Promise<FirestorePlayerDoc[]> {
-  const updates = computeTeamRebalanceUpdates(params.players);
-  if (updates.length === 0) return params.players;
+  const commitRebalance = async (
+    targetPlayers: FirestorePlayerDoc[]
+  ): Promise<FirestorePlayerDoc[]> => {
+    const updates = computeTeamRebalanceUpdates(targetPlayers);
+    if (updates.length === 0) return targetPlayers;
 
-  const updateMap = new Map(updates.map((u) => [u.id, u.team]));
-  const updatedPlayers = params.players.map((p) =>
-    updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id)! } : p
-  );
-  const ranked = rankPlayers(updatedPlayers);
+    const updateMap = new Map(updates.map((u) => [u.id, u.team]));
+    const updatedPlayers = targetPlayers.map((p) =>
+      updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id)! } : p
+    );
+    const ranked = rankPlayers(updatedPlayers).slice(0, MAX_PLAYERS_PER_ROOM);
+    const validRankIds = new Set(ranked.map((r) => r.id));
 
-  const batch = writeBatch(db);
-  for (const u of updates) {
-    batch.update(doc(db, 'rooms', params.code, 'players', u.id), {
-      team: u.team,
+    const batch = writeBatch(db);
+    for (const u of updates) {
+      if (!validRankIds.has(u.id)) continue;
+      batch.update(doc(db, 'rooms', params.code, 'players', u.id), {
+        team: u.team,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, 'rooms', params.code), {
+      totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+      leaderboard: ranked,
       updatedAt: serverTimestamp(),
     });
-  }
-  batch.update(doc(db, 'rooms', params.code), {
-    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
-    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
-    updatedAt: serverTimestamp(),
-  });
 
-  try {
     serverClock.beginWrite('room');
     await batch.commit();
     serverClock.finishWrite('room');
+    return updatedPlayers;
+  };
+
+  try {
+    return await commitRebalance(params.players);
   } catch (error) {
+    if (isFirestoreNotFoundError(error)) {
+      const roomSnap = await getDoc(doc(db, 'rooms', params.code));
+      if (roomSnap.exists()) {
+        try {
+          const livePlayers = await filterExistingPlayersInRoom(params.code, params.players);
+          return await commitRebalance(livePlayers);
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.WRITE, `rooms/${params.code}`);
+        }
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
   }
-  return updatedPlayers;
 }
 
 export async function hostAssignMissingTeamsInLobby(params: {
   code: string;
   players: FirestorePlayerDoc[];
 }): Promise<FirestorePlayerDoc[]> {
-  const updates = computeMissingTeamAssignments(params.players);
-  if (updates.length === 0) return params.players;
+  const commitAssign = async (
+    targetPlayers: FirestorePlayerDoc[]
+  ): Promise<FirestorePlayerDoc[]> => {
+    const updates = computeMissingTeamAssignments(targetPlayers);
+    if (updates.length === 0) return targetPlayers;
 
-  const updateMap = new Map(updates.map((u) => [u.id, u.team]));
-  const updatedPlayers = params.players.map((p) =>
-    updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id)! } : p
-  );
-  const ranked = rankPlayers(updatedPlayers);
+    const updateMap = new Map(updates.map((u) => [u.id, u.team]));
+    const updatedPlayers = targetPlayers.map((p) =>
+      updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id)! } : p
+    );
+    const ranked = rankPlayers(updatedPlayers).slice(0, MAX_PLAYERS_PER_ROOM);
+    const validRankIds = new Set(ranked.map((r) => r.id));
 
-  const batch = writeBatch(db);
-  for (const u of updates) {
-    batch.update(doc(db, 'rooms', params.code, 'players', u.id), {
-      team: u.team,
+    const batch = writeBatch(db);
+    for (const u of updates) {
+      if (!validRankIds.has(u.id)) continue;
+      batch.update(doc(db, 'rooms', params.code, 'players', u.id), {
+        team: u.team,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, 'rooms', params.code), {
+      totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+      leaderboard: ranked,
       updatedAt: serverTimestamp(),
     });
-  }
-  batch.update(doc(db, 'rooms', params.code), {
-    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
-    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
-    updatedAt: serverTimestamp(),
-  });
 
-  try {
     serverClock.beginWrite('room');
     await batch.commit();
     serverClock.finishWrite('room');
+    return updatedPlayers;
+  };
+
+  try {
+    return await commitAssign(params.players);
   } catch (error) {
+    if (isFirestoreNotFoundError(error)) {
+      const roomSnap = await getDoc(doc(db, 'rooms', params.code));
+      if (roomSnap.exists()) {
+        try {
+          const livePlayers = await filterExistingPlayersInRoom(params.code, params.players);
+          return await commitAssign(livePlayers);
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.WRITE, `rooms/${params.code}`);
+        }
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
   }
-  return updatedPlayers;
 }
 
 export async function hostSetPlayerTeamInLobby(params: {
@@ -844,55 +910,78 @@ export async function hostStartOrAdvanceQuestion(params: {
 }): Promise<void> {
   const { code, quiz, questionIndex, players } = params;
   const q = quiz.questions[questionIndex];
-  if (!q) return;
+  if (!q) {
+    throw new Error(`ไม่พบคำถามข้อที่ ${questionIndex + 1} ในชุดคำถามนี้`);
+  }
 
-  const now = Math.round(getSyncedServerNowMs());
-  const questionEndsAt = now + q.timeLimitSec * 1000;
   const publicQuestion = buildPublicQuestionPayload(q, 'QUESTION');
+  const now = Math.round(getSyncedServerNowMs());
+  const questionEndsAt = now + publicQuestion.timeLimitSec * 1000;
 
-  const resetPlayers = players.map((p) => ({
-    ...p,
-    lastPoints: 0,
-    lastCorrect: null,
-    lastChoice: null,
-  }));
-  const ranked = rankPlayers(resetPlayers);
-
-  const batch = writeBatch(db);
-  for (const p of ranked) {
-    const pRef = doc(db, 'rooms', code, 'players', p.id);
-    batch.update(pRef, {
-      score: p.score,
-      streak: p.streak,
-      bestStreak: p.bestStreak,
-      correctCount: p.correctCount,
-      answeredCount: p.answeredCount,
+  const commitStartBatch = async (targetPlayers: FirestorePlayerDoc[]): Promise<void> => {
+    const resetPlayers = targetPlayers.map((p) => ({
+      ...p,
+      score: toSafeNonNegativeInt(p.score, 0),
+      streak: toSafeNonNegativeInt(p.streak, 0),
+      bestStreak: toSafeNonNegativeInt(p.bestStreak, 0),
+      correctCount: toSafeNonNegativeInt(p.correctCount, 0),
+      answeredCount: toSafeNonNegativeInt(p.answeredCount, 0),
       lastPoints: 0,
       lastCorrect: null,
       lastChoice: null,
-      rank: p.rank,
+    }));
+    const ranked = rankPlayers(resetPlayers).slice(0, MAX_PLAYERS_PER_ROOM);
+
+    const batch = writeBatch(db);
+    for (const p of ranked) {
+      const pRef = doc(db, 'rooms', code, 'players', p.id);
+      batch.update(pRef, {
+        score: p.score,
+        streak: p.streak,
+        bestStreak: p.bestStreak,
+        correctCount: p.correctCount,
+        answeredCount: p.answeredCount,
+        lastPoints: 0,
+        lastCorrect: null,
+        lastChoice: null,
+        rank: p.rank,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(doc(db, 'rooms', code), {
+      phase: 'QUESTION',
+      currentQuestionIndex: questionIndex,
+      currentQuestion: publicQuestion,
+      questionStartedAt: now,
+      questionEndsAt,
+      answeredCount: 0,
+      totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+      answerCounts: [0, 0, 0, 0],
+      leaderboard: ranked,
       updatedAt: serverTimestamp(),
     });
-  }
 
-  batch.update(doc(db, 'rooms', code), {
-    phase: 'QUESTION',
-    currentQuestionIndex: questionIndex,
-    currentQuestion: publicQuestion,
-    questionStartedAt: now,
-    questionEndsAt,
-    answeredCount: 0,
-    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
-    answerCounts: [0, 0, 0, 0],
-    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
-    updatedAt: serverTimestamp(),
-  });
-
-  try {
     serverClock.beginWrite('room');
     await batch.commit();
     serverClock.finishWrite('room');
+  };
+
+  try {
+    await commitStartBatch(players);
   } catch (error) {
+    if (isFirestoreNotFoundError(error)) {
+      const roomSnap = await getDoc(doc(db, 'rooms', code));
+      if (roomSnap.exists()) {
+        try {
+          const livePlayers = await filterExistingPlayersInRoom(code, players);
+          await commitStartBatch(livePlayers);
+          return;
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.WRITE, `rooms/${code}`);
+        }
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `rooms/${code}`);
   }
 }
@@ -911,117 +1000,144 @@ export async function hostRevealCurrentQuestion(params: {
   const q = quiz.questions[questionIndex];
   if (!q) return;
 
-  const totalMs = q.timeLimitSec * 1000;
+  const publicQuestion = buildPublicQuestionPayload(q, targetPhase);
+  const totalMs = publicQuestion.timeLimitSec * 1000;
   const endsAt = questionEndsAt ?? Math.round(getSyncedServerNowMs());
 
-  const activePlayerIds = new Set(players.map((p) => p.id));
-  const answerMap = new Map<string, FirestoreAnswerDoc>();
-  const answerCounts: [number, number, number, number] = [0, 0, 0, 0];
-  for (const ans of answers) {
-    if (ans.questionIndex !== questionIndex) continue;
-    if (!activePlayerIds.has(ans.playerUid)) continue;
-    answerMap.set(ans.playerUid, ans);
-    if ([0, 1, 2, 3].includes(ans.choice)) {
-      answerCounts[ans.choice] += 1;
+  const commitRevealBatch = async (targetPlayers: FirestorePlayerDoc[]): Promise<void> => {
+    const activePlayerIds = new Set(targetPlayers.map((p) => p.id));
+    const answerMap = new Map<string, FirestoreAnswerDoc>();
+    const answerCounts: [number, number, number, number] = [0, 0, 0, 0];
+    for (const ans of answers) {
+      if (ans.questionIndex !== questionIndex) continue;
+      if (!activePlayerIds.has(ans.playerUid)) continue;
+      answerMap.set(ans.playerUid, ans);
+      if ([0, 1, 2, 3].includes(ans.choice)) {
+        answerCounts[ans.choice] += 1;
+      }
     }
-  }
 
-  const correctOrderMap = assignCorrectAnswerOrder(
-    Array.from(answerMap.values())
-      .filter((ans) => ans.choice === q.correctIndex)
-      .map((ans) => ({
-        playerId: ans.playerUid,
-        answeredAtMs: ans.submittedAt ? ans.submittedAt.toMillis() : Number.MAX_SAFE_INTEGER,
-      }))
-  );
+    const correctOrderMap = assignCorrectAnswerOrder(
+      Array.from(answerMap.values())
+        .filter((ans) => ans.choice === q.correctIndex)
+        .map((ans) => ({
+          playerId: ans.playerUid,
+          answeredAtMs: ans.submittedAt ? ans.submittedAt.toMillis() : Number.MAX_SAFE_INTEGER,
+        }))
+    );
 
-  const updatedPlayers = players.map((p) => {
-    const sub = answerMap.get(p.id);
-    if (!sub) {
+    const updatedPlayers = targetPlayers.map((p) => {
+      const safeScore = toSafeNonNegativeInt(p.score, 0);
+      const safeStreak = toSafeNonNegativeInt(p.streak, 0);
+      const safeBestStreak = toSafeNonNegativeInt(p.bestStreak, 0);
+      const safeCorrectCount = toSafeNonNegativeInt(p.correctCount, 0);
+      const safeAnsweredCount = toSafeNonNegativeInt(p.answeredCount, 0);
+      const sub = answerMap.get(p.id);
+      if (!sub) {
+        return {
+          ...p,
+          score: safeScore,
+          streak: 0,
+          bestStreak: safeBestStreak,
+          correctCount: safeCorrectCount,
+          answeredCount: safeAnsweredCount,
+          lastPoints: 0,
+          lastCorrect: false,
+          lastChoice: null,
+        };
+      }
+
+      const isCorrect = sub.choice === q.correctIndex;
+      const submittedMs = sub.submittedAt ? sub.submittedAt.toMillis() : Math.round(getSyncedServerNowMs());
+      const remainingMs = Math.max(0, endsAt - submittedMs);
+
+      if (isCorrect) {
+        const nextStreak = safeStreak + 1;
+        const pts = calculatePoints({
+          isCorrect: true,
+          remainingMs,
+          totalMs,
+          streak: nextStreak,
+          correctOrderIndex: correctOrderMap.get(p.id) ?? 0,
+        });
+        return {
+          ...p,
+          score: safeScore + pts,
+          streak: nextStreak,
+          bestStreak: Math.max(safeBestStreak, nextStreak),
+          correctCount: safeCorrectCount + 1,
+          answeredCount: safeAnsweredCount + 1,
+          lastPoints: pts,
+          lastCorrect: true,
+          lastChoice: sub.choice,
+        };
+      }
+
       return {
         ...p,
+        score: safeScore,
         streak: 0,
+        bestStreak: safeBestStreak,
+        correctCount: safeCorrectCount,
+        answeredCount: safeAnsweredCount + 1,
         lastPoints: 0,
         lastCorrect: false,
-        lastChoice: null,
-      };
-    }
-
-    const isCorrect = sub.choice === q.correctIndex;
-    const submittedMs = sub.submittedAt ? sub.submittedAt.toMillis() : Math.round(getSyncedServerNowMs());
-    const remainingMs = Math.max(0, endsAt - submittedMs);
-
-    if (isCorrect) {
-      const nextStreak = p.streak + 1;
-      const pts = calculatePoints({
-        isCorrect: true,
-        remainingMs,
-        totalMs,
-        streak: nextStreak,
-        correctOrderIndex: correctOrderMap.get(p.id) ?? 0,
-      });
-      return {
-        ...p,
-        score: p.score + pts,
-        streak: nextStreak,
-        bestStreak: Math.max(p.bestStreak, nextStreak),
-        correctCount: p.correctCount + 1,
-        answeredCount: p.answeredCount + 1,
-        lastPoints: pts,
-        lastCorrect: true,
         lastChoice: sub.choice,
       };
+    });
+
+    const ranked = rankPlayers(updatedPlayers).slice(0, MAX_PLAYERS_PER_ROOM);
+
+    const batch = writeBatch(db);
+    for (const r of ranked) {
+      batch.update(doc(db, 'rooms', code, 'players', r.id), {
+        score: r.score,
+        streak: r.streak,
+        bestStreak: r.bestStreak,
+        correctCount: r.correctCount,
+        answeredCount: r.answeredCount,
+        lastPoints: r.lastPoints,
+        lastCorrect: r.lastCorrect,
+        lastChoice: r.lastChoice,
+        rank: r.rank,
+        updatedAt: serverTimestamp(),
+      });
     }
 
-    return {
-      ...p,
-      streak: 0,
-      answeredCount: p.answeredCount + 1,
-      lastPoints: 0,
-      lastCorrect: false,
-      lastChoice: sub.choice,
-    };
-  });
-
-  const ranked = rankPlayers(updatedPlayers);
-  const publicQuestion = buildPublicQuestionPayload(q, targetPhase);
-
-  const batch = writeBatch(db);
-  for (const r of ranked) {
-    batch.update(doc(db, 'rooms', code, 'players', r.id), {
-      score: r.score,
-      streak: r.streak,
-      bestStreak: r.bestStreak,
-      correctCount: r.correctCount,
-      answeredCount: r.answeredCount,
-      lastPoints: r.lastPoints,
-      lastCorrect: r.lastCorrect,
-      lastChoice: r.lastChoice,
-      rank: r.rank,
+    const roomPatch: Record<string, unknown> = {
+      phase: targetPhase,
+      currentQuestion: publicQuestion,
+      answeredCount: answerMap.size,
+      totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+      answerCounts,
+      leaderboard: ranked,
       updatedAt: serverTimestamp(),
-    });
-  }
+    };
 
-  const roomPatch: Record<string, unknown> = {
-    phase: targetPhase,
-    currentQuestion: publicQuestion,
-    answeredCount: answerMap.size,
-    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
-    answerCounts,
-    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
-    updatedAt: serverTimestamp(),
+    if (targetPhase === 'ENDED') {
+      roomPatch.questionStartedAt = null;
+      roomPatch.questionEndsAt = null;
+    }
+
+    batch.update(doc(db, 'rooms', code), roomPatch);
+    await batch.commit();
   };
 
-  if (targetPhase === 'ENDED') {
-    roomPatch.questionStartedAt = null;
-    roomPatch.questionEndsAt = null;
-  }
-
-  batch.update(doc(db, 'rooms', code), roomPatch);
-
   try {
-    await batch.commit();
+    await commitRevealBatch(players);
   } catch (error) {
+    if (isFirestoreNotFoundError(error)) {
+      const roomSnap = await getDoc(doc(db, 'rooms', code));
+      if (roomSnap.exists()) {
+        try {
+          const livePlayers = await filterExistingPlayersInRoom(code, players);
+          await commitRevealBatch(livePlayers);
+          return;
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.WRITE, `rooms/${code}`);
+        }
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `rooms/${code}`);
   }
 }

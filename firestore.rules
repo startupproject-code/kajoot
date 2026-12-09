@@ -74,8 +74,8 @@ service cloud.firestore {
       return names is map
         && names.keys().hasAll(['red', 'blue'])
         && names.keys().hasOnly(['red', 'blue'])
-        && names.red is string && names.red.size() >= 1 && names.red.size() <= 24
-        && names.blue is string && names.blue.size() >= 1 && names.blue.size() <= 24;
+        && names.red is string && names.red.size() >= 1 && names.red.size() <= 96
+        && names.blue is string && names.blue.size() >= 1 && names.blue.size() <= 96;
     }
 
     function isValidReactionEmoji(emoji) {
@@ -100,7 +100,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == userId && data.uid == request.auth.uid
-        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 320
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 512))
         && data.createdAt is timestamp
@@ -112,8 +112,8 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'ownerUid', 'title', 'description', 'coverImageUrl', 'questions', 'createdAt', 'updatedAt'])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id == quizId
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId && data.ownerUid == request.auth.uid
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
-        && data.description is string && data.description.size() <= 300
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 480
+        && data.description is string && data.description.size() <= 1200
         && (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 700000 && isSafeMediaUrl(data.coverImageUrl, true)))
         && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 100
         && data.questions[0] is map
@@ -126,12 +126,12 @@ service cloud.firestore {
         && q.keys().hasAll(['id', 'text', 'options', 'timeLimitSec'])
         && q.keys().hasOnly(['id', 'text', 'options', 'timeLimitSec', 'imageUrl', 'videoUrl', 'correctIndex'])
         && q.id is string && q.id.size() >= 1 && q.id.size() <= 128
-        && q.text is string && q.text.size() >= 1 && q.text.size() <= 500
+        && q.text is string && q.text.size() >= 1 && q.text.size() <= 2000
         && q.options is list && q.options.size() == 4
-        && q.options[0] is string && q.options[0].size() >= 1 && q.options[0].size() <= 200
-        && q.options[1] is string && q.options[1].size() >= 1 && q.options[1].size() <= 200
-        && q.options[2] is string && q.options[2].size() >= 1 && q.options[2].size() <= 200
-        && q.options[3] is string && q.options[3].size() >= 1 && q.options[3].size() <= 200
+        && q.options[0] is string && q.options[0].size() >= 1 && q.options[0].size() <= 800
+        && q.options[1] is string && q.options[1].size() >= 1 && q.options[1].size() <= 800
+        && q.options[2] is string && q.options[2].size() >= 1 && q.options[2].size() <= 800
+        && q.options[3] is string && q.options[3].size() >= 1 && q.options[3].size() <= 800
         && q.timeLimitSec is number && q.timeLimitSec >= 5 && q.timeLimitSec <= 180
         && (!('imageUrl' in q) || (q.imageUrl is string && q.imageUrl.size() <= 700000 && isSafeMediaUrl(q.imageUrl, false)))
         && (!('videoUrl' in q) || (q.videoUrl is string && q.videoUrl.size() <= 2048 && isSafeMediaUrl(q.videoUrl, false)))
@@ -153,7 +153,7 @@ service cloud.firestore {
         ])
         && data.code is string && data.code.size() == 4 && data.code == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
-        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 120
+        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 480
         && isValidPhase(data.phase)
         && data.currentQuestionIndex is int && data.currentQuestionIndex >= -1 && data.currentQuestionIndex <= 100
         && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
@@ -181,7 +181,7 @@ service cloud.firestore {
         && (data.leaderboard.size() == 0 || (
           data.leaderboard[0] is map
           && data.leaderboard[0].keys().hasAll(['id', 'name', 'avatarId', 'score', 'rank'])
-          && data.leaderboard[0].name is string && data.leaderboard[0].name.size() <= 24
+          && data.leaderboard[0].name is string && data.leaderboard[0].name.size() <= 96
           && data.leaderboard[0].score is int && data.leaderboard[0].score >= 0
         ))
         && data.createdAt is timestamp
@@ -220,7 +220,7 @@ service cloud.firestore {
         && data.uid is string && data.uid.size() >= 12 && data.uid.size() <= 128 && data.uid == playerId
         && data.roomCode is string && data.roomCode.size() == 4 && data.roomCode == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 96
         && isValidAvatar(data.avatarId)
         && (!('poseId' in data) || isValidPoseId(data.poseId))
         && data.score is int && data.score >= 0
@@ -258,7 +258,7 @@ service cloud.firestore {
         && data.roomCode is string && data.roomCode.size() == 4 && data.roomCode == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
         && data.playerUid is string && data.playerUid.size() >= 12 && data.playerUid.size() <= 128 && data.playerUid == reactionId
-        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 24
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 96
         && isValidReactionEmoji(data.emoji)
         && data.seq is int && data.seq >= 1 && data.seq <= 1000000
         && data.updatedAt is timestamp;
@@ -280,7 +280,7 @@ service cloud.firestore {
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId && data.ownerUid == request.auth.uid
         && isValidRoomCode(data.roomCode)
         && isValidId(data.quizId)
-        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 120
+        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 480
         && data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']
         && (!('teamScoringMethod' in data) || isValidTeamScoringMethod(data.teamScoringMethod))
         && (!('teamNames' in data) || isValidTeamNames(data.teamNames))
@@ -289,7 +289,7 @@ service cloud.firestore {
         && (data.winningTeam == null || (data.winningTeam is string && data.winningTeam in ['red', 'blue', 'tie']))
         && data.redScore is int && data.redScore >= 0
         && data.blueScore is int && data.blueScore >= 0
-        && data.topWinnerName is string && data.topWinnerName.size() <= 24
+        && data.topWinnerName is string && data.topWinnerName.size() <= 96
         && data.topWinnerScore is int && data.topWinnerScore >= 0
         && data.players is list && data.players.size() <= 100
         && data.endedAtMs is number && data.endedAtMs >= 0
