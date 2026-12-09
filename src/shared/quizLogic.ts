@@ -590,11 +590,11 @@ export function sanitizeSafeMediaUrl(
   }
 
   if (kind === 'image' && SAFE_IMAGE_DATA_URL_RE.test(trimmed)) {
-    return trimmed;
+    return trimmed.replace(/^data:image\/([a-zA-Z]+);base64,/i, (_, ext: string) => `data:image/${ext.toLowerCase()};base64,`);
   }
 
   if (kind === 'video' && SAFE_VIDEO_DATA_URL_RE.test(trimmed)) {
-    return trimmed;
+    return trimmed.replace(/^data:video\/([a-zA-Z]+);base64,/i, (_, ext: string) => `data:video/${ext.toLowerCase()};base64,`);
   }
 
   try {

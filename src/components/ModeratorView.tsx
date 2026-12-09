@@ -646,6 +646,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     }
 
     const timer = window.setTimeout(() => {
+      if (startingGameRef.current) return;
       void syncHostRoomStats({
         code: activeRoomCode,
         players: playersDocs,
@@ -657,7 +658,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     }, 120);
 
     return () => window.clearTimeout(timer);
-  }, [activeRoomCode, roomDoc, playersDocs, answersDocs]);
+  }, [activeRoomCode, roomDoc, playersDocs, answersDocs, startingGame]);
 
   // Manage Red vs Blue teams during LOBBY in Team Battle mode according to Manual / Equalization toggle
   useEffect(() => {
@@ -680,6 +681,10 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
 
     rebalancingTeamsRef.current = true;
     const timer = window.setTimeout(() => {
+      if (startingGameRef.current) {
+        rebalancingTeamsRef.current = false;
+        return;
+      }
       const action =
         teamArrangeMode === 'equalization'
           ? hostRebalanceTeamsInLobby({ code: activeRoomCode, players: playersDocs })
@@ -697,7 +702,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       window.clearTimeout(timer);
       rebalancingTeamsRef.current = false;
     };
-  }, [activeRoomCode, roomDoc?.phase, roomDoc?.mode, playersDocs, teamArrangeMode]);
+  }, [activeRoomCode, roomDoc?.phase, roomDoc?.mode, playersDocs, teamArrangeMode, startingGame]);
 
   // Auto-reveal when countdown reaches 0 OR all active players answered
   useEffect(() => {
