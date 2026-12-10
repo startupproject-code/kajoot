@@ -11,11 +11,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {
-  exportResultsToCsv,
-  resolveTeamNames,
-  resolveTeamScoringMethod,
-} from '../shared/quizLogic';
+import { exportResultsToCsv, TEAM_META } from '../shared/quizLogic';
 import { MatchHistoryRecord } from '../shared/types';
 import { matchHistoryRecordToPlayers } from '../utils/lobbyTools';
 import { CuteAvatar } from './CuteAvatar';
@@ -71,12 +67,6 @@ export const MatchHistoryModal: React.FC<MatchHistoryModalProps> = ({
   const selectedPlayers = selectedRecord
     ? matchHistoryRecordToPlayers(selectedRecord)
     : [];
-  const selectedTeamNames = selectedRecord
-    ? resolveTeamNames(selectedRecord.teamNames)
-    : undefined;
-  const selectedScoringMethod = selectedRecord
-    ? resolveTeamScoringMethod(selectedRecord.teamScoringMethod)
-    : 'total';
 
   const handleConfirmDelete = async (historyId: string) => {
     if (deletingId) return;
@@ -223,9 +213,7 @@ export const MatchHistoryModal: React.FC<MatchHistoryModalProps> = ({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>
-                          {selectedRecord.mode === 'team'
-                            ? `Team Battle (${selectedScoringMethod === 'average' ? 'คะแนนเฉลี่ย/คน' : 'คะแนนรวม'})`
-                            : 'Single'}
+                          {selectedRecord.mode === 'team' ? 'Team Battle' : 'Single'}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">
@@ -245,11 +233,7 @@ export const MatchHistoryModal: React.FC<MatchHistoryModalProps> = ({
                             selectedPlayers,
                             selectedRecord.quizTitle,
                             selectedRecord.totalQuestions,
-                            selectedRecord.mode,
-                            {
-                              teamNames: selectedRecord.teamNames,
-                              teamScoringMethod: selectedRecord.teamScoringMethod,
-                            }
+                            selectedRecord.mode
                           );
                           onExportCsv(`quiz-results-${selectedRecord.roomCode}.csv`, csv);
                         }}
@@ -292,38 +276,36 @@ export const MatchHistoryModal: React.FC<MatchHistoryModalProps> = ({
                     </div>
                   </div>
 
-                  {selectedRecord.mode === 'team' && selectedTeamNames && (
+                  {selectedRecord.mode === 'team' && (
                     <div className="grid grid-cols-2 gap-2.5">
                       <div
-                        className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                        className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between ${
                           selectedRecord.winningTeam === 'red'
                             ? 'bg-rose-50 border-rose-300'
                             : 'bg-slate-50 border-slate-200'
                         }`}
                       >
-                        <span className="text-xs font-bold text-rose-700 truncate">
-                          {selectedTeamNames.red}
+                        <span className="text-xs font-bold text-rose-700">
+                          {TEAM_META.red.label}
                           {selectedRecord.winningTeam === 'red' ? ' (ชนะ)' : ''}
                         </span>
-                        <span className="font-mono tabular-nums text-base font-extrabold text-rose-700 shrink-0">
+                        <span className="font-mono tabular-nums text-base font-extrabold text-rose-700">
                           {selectedRecord.redScore.toLocaleString()}
-                          {selectedScoringMethod === 'average' ? ' /คน' : ''}
                         </span>
                       </div>
                       <div
-                        className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                        className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between ${
                           selectedRecord.winningTeam === 'blue'
                             ? 'bg-sky-50 border-sky-300'
                             : 'bg-slate-50 border-slate-200'
                         }`}
                       >
-                        <span className="text-xs font-bold text-sky-700 truncate">
-                          {selectedTeamNames.blue}
+                        <span className="text-xs font-bold text-sky-700">
+                          {TEAM_META.blue.label}
                           {selectedRecord.winningTeam === 'blue' ? ' (ชนะ)' : ''}
                         </span>
-                        <span className="font-mono tabular-nums text-base font-extrabold text-sky-700 shrink-0">
+                        <span className="font-mono tabular-nums text-base font-extrabold text-sky-700">
                           {selectedRecord.blueScore.toLocaleString()}
-                          {selectedScoringMethod === 'average' ? ' /คน' : ''}
                         </span>
                       </div>
                     </div>
@@ -369,7 +351,7 @@ export const MatchHistoryModal: React.FC<MatchHistoryModalProps> = ({
                                 {p.name}
                               </span>
                               {selectedRecord.mode === 'team' && p.team && (
-                                <TeamBadge team={p.team} teamNames={selectedTeamNames} compact />
+                                <TeamBadge team={p.team} compact />
                               )}
                             </div>
                             <div className="text-xs text-slate-500 tabular-nums">

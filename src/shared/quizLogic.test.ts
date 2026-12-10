@@ -13,8 +13,6 @@ import {
   parseVideoEmbed,
   pickBalancedTeam,
   rankPlayers,
-  resolveTeamNames,
-  resolveTeamScoringMethod,
   sanitizeSafeMediaUrl,
 } from './quizLogic';
 import { DEFAULT_QUIZ, SAMPLE_CSV_TEMPLATE } from './defaultQuiz';
@@ -329,90 +327,4 @@ test('rankPlayers preserves team field and computeTeamStandings sums team scores
   const singleCsv = exportResultsToCsv(ranked, 'ศึกเดี่ยว', 3, 'single');
   assert.equal(singleCsv.includes('สรุปคะแนนทีม'), false);
 });
-
-test('computeTeamStandings supports average team scoring, custom team names, and CSV export options', () => {
-  const ranked = rankPlayers([
-    {
-      id: 'p_blue_star',
-      name: 'นก',
-      team: 'blue',
-      avatarId: 'char_02',
-      score: 1800,
-      streak: 2,
-      bestStreak: 2,
-      correctCount: 2,
-      answeredCount: 2,
-      lastPoints: 900,
-      lastCorrect: true,
-      lastChoice: 0,
-      connected: true,
-    },
-    {
-      id: 'p_red_1',
-      name: 'ต้น',
-      team: 'red',
-      avatarId: 'char_01',
-      score: 1100,
-      streak: 1,
-      bestStreak: 1,
-      correctCount: 1,
-      answeredCount: 2,
-      lastPoints: 500,
-      lastCorrect: false,
-      lastChoice: 1,
-      connected: true,
-    },
-    {
-      id: 'p_red_2',
-      name: 'ฟ้า',
-      team: 'red',
-      avatarId: 'char_03',
-      score: 1000,
-      streak: 1,
-      bestStreak: 1,
-      correctCount: 1,
-      answeredCount: 2,
-      lastPoints: 500,
-      lastCorrect: false,
-      lastChoice: 2,
-      connected: true,
-    },
-  ]);
-
-  assert.equal(resolveTeamScoringMethod('average'), 'average');
-  assert.equal(resolveTeamScoringMethod('other'), 'total');
-  const sanitizedNames = resolveTeamNames({
-    red: '   ทีมฝ่ายขาย   ',
-    blue: '',
-  });
-  assert.equal(sanitizedNames.red, 'ทีมฝ่ายขาย');
-  assert.equal(sanitizedNames.blue, 'ทีมน้ำเงิน');
-
-  const avgSummary = computeTeamStandings(ranked, {
-    scoringMethod: 'average',
-    teamNames: { red: 'แผนกขาย', blue: 'แผนกไอที' },
-  });
-
-  // Red total = 2100 (avg 1050 across 2), Blue total = 1800 (avg 1800 across 1) -> Blue wins on average!
-  assert.equal(avgSummary.scoringMethod, 'average');
-  assert.equal(avgSummary.red.label, 'แผนกขาย');
-  assert.equal(avgSummary.blue.label, 'แผนกไอที');
-  assert.equal(avgSummary.red.totalScore, 2100);
-  assert.equal(avgSummary.red.averageScore, 1050);
-  assert.equal(avgSummary.red.displayScore, 1050);
-  assert.equal(avgSummary.blue.displayScore, 1800);
-  assert.equal(avgSummary.winner, 'blue');
-  assert.equal(avgSummary.scoreDiff, 750);
-
-  const avgCsv = exportResultsToCsv(ranked, 'ศึกทีมเฉลี่ย', 2, 'team', {
-    teamScoringMethod: 'average',
-    teamNames: { red: 'แผนกขาย', blue: 'แผนกไอที' },
-  });
-  assert.ok(avgCsv.includes('แผนกขาย'));
-  assert.ok(avgCsv.includes('แผนกไอที'));
-  assert.ok(avgCsv.includes('สรุปคะแนนทีม (คะแนนเฉลี่ย/คน)'));
-  assert.ok(avgCsv.includes(',1050,'));
-  assert.ok(avgCsv.includes(',1800'));
-});
-
 

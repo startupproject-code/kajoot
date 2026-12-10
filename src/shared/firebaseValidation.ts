@@ -1,82 +1,39 @@
 import { isValidPoseForAvatar } from './characterPoses';
-import {
-  getUtf8ByteLength,
-  isValidAvatarId,
-  isValidRoomCode,
-  MAX_TEAM_NAME_BYTES,
-  resolveTeamNames,
-  resolveTeamScoringMethod,
-  sanitizeSafeMediaUrl,
-  truncateUtf8Bytes,
-} from './quizLogic';
+import { isValidAvatarId, isValidRoomCode, sanitizeSafeMediaUrl } from './quizLogic';
 import {
   AnswerIndex,
   AvatarId,
   MatchHistoryPlayerSummary,
   MatchHistoryRecord,
   MAX_PLAYERS_PER_ROOM,
-  MAX_TEAM_NAME_LEN,
   PublicQuestionView,
   QuizSet,
   REACTION_EMOJIS,
   ReactionEmoji,
   RoomPhase,
-  TeamNames,
-  TeamScoringMethod,
 } from './types';
-
-export { getUtf8ByteLength, MAX_TEAM_NAME_BYTES, MAX_TEAM_NAME_LEN, truncateUtf8Bytes };
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const FIREBASE_ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
 export const MAX_FIREBASE_ID_LEN = 128;
 export const MAX_QUIZ_TITLE_LEN = 120;
-export const MAX_QUIZ_TITLE_BYTES = 480;
 export const MAX_QUIZ_DESC_LEN = 300;
-export const MAX_QUIZ_DESC_BYTES = 1200;
 export const MAX_QUESTIONS_PER_QUIZ = 100;
 export const MAX_QUESTION_TEXT_LEN = 500;
-export const MAX_QUESTION_TEXT_BYTES = 2000;
 export const MAX_OPTION_TEXT_LEN = 200;
-export const MAX_OPTION_TEXT_BYTES = 800;
 export const MAX_MEDIA_URL_LEN = 2048;
 export const MAX_IMAGE_DATA_URL_LEN = 700_000;
 export const MAX_PLAYER_NAME_LEN = 24;
-export const MAX_PLAYER_NAME_BYTES = 96;
 export const MAX_POSE_ID_LEN = 32;
 export const MAX_ANSWER_ID_LEN = 140;
 export const MAX_REACTION_SEQ = 1_000_000;
-export const MAX_USER_DISPLAY_NAME_BYTES = 320;
-export const MAX_USER_EMAIL_BYTES = 160;
-export const MAX_USER_PHOTO_URL_BYTES = 512;
 
 export function isValidFirebaseId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= MAX_FIREBASE_ID_LEN && FIREBASE_ID_PATTERN.test(id);
 }
 
 export function sanitizePlayerName(name: string): string {
-  return truncateUtf8Bytes(name.trim().slice(0, MAX_PLAYER_NAME_LEN), MAX_PLAYER_NAME_BYTES);
-}
-
-export function sanitizeTeamNames(names?: Partial<TeamNames> | null): TeamNames {
-  return resolveTeamNames(names);
-}
-
-export function isValidTeamNamesPayload(names: unknown): names is TeamNames {
-  if (!names || typeof names !== 'object' || Array.isArray(names)) return false;
-  const keys = Object.keys(names);
-  if (keys.length !== 2 || !keys.includes('red') || !keys.includes('blue')) return false;
-  const record = names as Record<string, unknown>;
-  return (
-    typeof record.red === 'string' &&
-    record.red.length >= 1 &&
-    record.red.length <= MAX_TEAM_NAME_LEN &&
-    getUtf8ByteLength(record.red) <= MAX_TEAM_NAME_BYTES &&
-    typeof record.blue === 'string' &&
-    record.blue.length >= 1 &&
-    record.blue.length <= MAX_TEAM_NAME_LEN &&
-    getUtf8ByteLength(record.blue) <= MAX_TEAM_NAME_BYTES
-  );
+  return name.trim().slice(0, MAX_PLAYER_NAME_LEN);
 }
 
 export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
@@ -85,38 +42,17 @@ export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
     .map((q, idx) => {
       const cleanId = isValidFirebaseId(q.id) ? q.id : `q_${idx + 1}`;
       const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
-      const imageUrl = rawImg.startsWith('data:image/')
-        ? rawImg
-        : truncateUtf8Bytes(rawImg, MAX_IMAGE_DATA_URL_LEN);
-      const rawVid = sanitizeSafeMediaUrl(q.videoUrl, 'video');
-      const videoUrl = rawVid.startsWith('data:video/')
-        ? rawVid
-        : truncateUtf8Bytes(rawVid, MAX_MEDIA_URL_LEN);
+      const imageUrl = rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN ? rawImg : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
+      const videoUrl = sanitizeSafeMediaUrl(q.videoUrl, 'video').slice(0, MAX_MEDIA_URL_LEN);
 
       return {
         id: cleanId,
-        text:
-          truncateUtf8Bytes(
-            (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN),
-            MAX_QUESTION_TEXT_BYTES
-          ) || `คำถามข้อที่ ${idx + 1}`,
+        text: (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN) || `คำถามข้อที่ ${idx + 1}`,
         options: [
-          truncateUtf8Bytes(
-            (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-            MAX_OPTION_TEXT_BYTES
-          ) || 'ตัวเลือก A',
-          truncateUtf8Bytes(
-            (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-            MAX_OPTION_TEXT_BYTES
-          ) || 'ตัวเลือก B',
-          truncateUtf8Bytes(
-            (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-            MAX_OPTION_TEXT_BYTES
-          ) || 'ตัวเลือก C',
-          truncateUtf8Bytes(
-            (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-            MAX_OPTION_TEXT_BYTES
-          ) || 'ตัวเลือก D',
+          (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก A',
+          (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก B',
+          (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก C',
+          (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
         ] as [string, string, string, string],
         correctIndex: ([0, 1, 2, 3].includes(q.correctIndex) ? q.correctIndex : 0) as AnswerIndex,
         timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
@@ -126,21 +62,15 @@ export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
     });
 
   const rawCover = sanitizeSafeMediaUrl(quiz.coverImageUrl, 'image');
-  const coverImageUrl = rawCover.startsWith('data:image/')
-    ? rawCover
-    : truncateUtf8Bytes(rawCover, MAX_IMAGE_DATA_URL_LEN);
+  const coverImageUrl =
+    rawCover && rawCover.length <= MAX_IMAGE_DATA_URL_LEN
+      ? rawCover
+      : rawCover?.slice(0, MAX_IMAGE_DATA_URL_LEN);
 
   return {
     id: isValidFirebaseId(quiz.id) ? quiz.id : `quiz_${Date.now().toString(36)}`,
-    title:
-      truncateUtf8Bytes(
-        (quiz.title || 'เกมตอบคำถามความรู้ทั่วไป').trim().slice(0, MAX_QUIZ_TITLE_LEN),
-        MAX_QUIZ_TITLE_BYTES
-      ) || 'เกมตอบคำถามความรู้ทั่วไป',
-    description: truncateUtf8Bytes(
-      (quiz.description || '').trim().slice(0, MAX_QUIZ_DESC_LEN),
-      MAX_QUIZ_DESC_BYTES
-    ),
+    title: (quiz.title || 'เกมตอบคำถามความรู้ทั่วไป').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถามความรู้ทั่วไป',
+    description: (quiz.description || '').trim().slice(0, MAX_QUIZ_DESC_LEN),
     ...(coverImageUrl ? { coverImageUrl } : {}),
     questions: cleanQuestions,
   };
@@ -151,49 +81,22 @@ export function buildPublicQuestionPayload(
   phase: RoomPhase
 ): PublicQuestionView {
   const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
-  const imageUrl = rawImg.startsWith('data:image/')
-    ? rawImg
-    : truncateUtf8Bytes(rawImg, MAX_IMAGE_DATA_URL_LEN);
-  const rawVid = sanitizeSafeMediaUrl(q.videoUrl, 'video');
-  const videoUrl = rawVid.startsWith('data:video/')
-    ? rawVid
-    : truncateUtf8Bytes(rawVid, MAX_MEDIA_URL_LEN);
+  const imageUrl = rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN ? rawImg : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
+  const videoUrl = sanitizeSafeMediaUrl(q.videoUrl, 'video').slice(0, MAX_MEDIA_URL_LEN);
 
   return {
     id: isValidFirebaseId(q.id) ? q.id : `q_${Date.now().toString(36)}`,
-    text:
-      truncateUtf8Bytes(
-        (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN),
-        MAX_QUESTION_TEXT_BYTES
-      ) || 'คำถาม',
+    text: q.text.trim().slice(0, MAX_QUESTION_TEXT_LEN),
     options: [
-      truncateUtf8Bytes(
-        (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-        MAX_OPTION_TEXT_BYTES
-      ) || 'ตัวเลือก A',
-      truncateUtf8Bytes(
-        (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-        MAX_OPTION_TEXT_BYTES
-      ) || 'ตัวเลือก B',
-      truncateUtf8Bytes(
-        (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-        MAX_OPTION_TEXT_BYTES
-      ) || 'ตัวเลือก C',
-      truncateUtf8Bytes(
-        (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
-        MAX_OPTION_TEXT_BYTES
-      ) || 'ตัวเลือก D',
+      q.options[0].trim().slice(0, MAX_OPTION_TEXT_LEN),
+      q.options[1].trim().slice(0, MAX_OPTION_TEXT_LEN),
+      q.options[2].trim().slice(0, MAX_OPTION_TEXT_LEN),
+      q.options[3].trim().slice(0, MAX_OPTION_TEXT_LEN),
     ],
-    timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
+    timeLimitSec: Math.max(5, Math.min(180, Math.round(q.timeLimitSec || 20))),
     ...(imageUrl ? { imageUrl } : {}),
     ...(videoUrl ? { videoUrl } : {}),
-    ...(phase !== 'QUESTION'
-      ? {
-          correctIndex: ([0, 1, 2, 3].includes(q.correctIndex)
-            ? q.correctIndex
-            : 0) as AnswerIndex,
-        }
-      : {}),
+    ...(phase !== 'QUESTION' ? { correctIndex: q.correctIndex } : {}),
   };
 }
 
@@ -204,8 +107,6 @@ export function validateRoomPayload(input: {
   hostUid: string;
   phase: RoomPhase;
   mode?: 'single' | 'team';
-  teamScoringMethod?: TeamScoringMethod;
-  teamNames?: TeamNames;
   currentQuestion: PublicQuestionView | null;
   totalPlayers: number;
   leaderboard: unknown[];
@@ -218,16 +119,6 @@ export function validateRoomPayload(input: {
   }
   if (input.mode !== undefined && input.mode !== 'single' && input.mode !== 'team') {
     return { ok: false, reason: 'Invalid room mode' };
-  }
-  if (
-    input.teamScoringMethod !== undefined &&
-    input.teamScoringMethod !== 'total' &&
-    input.teamScoringMethod !== 'average'
-  ) {
-    return { ok: false, reason: 'Invalid team scoring method' };
-  }
-  if (input.teamNames !== undefined && !isValidTeamNamesPayload(input.teamNames)) {
-    return { ok: false, reason: 'Invalid team names' };
   }
   if (input.totalPlayers < 0 || input.totalPlayers > MAX_PLAYERS_PER_ROOM) {
     return { ok: false, reason: 'Player count out of bounds' };
@@ -275,12 +166,7 @@ export function validateRoomPlayerPayload(
   if (data.roomCode !== ctx.roomCode || !isValidRoomCode(String(data.roomCode))) {
     return { ok: false, reason: 'Room code mismatch' };
   }
-  if (
-    typeof data.name !== 'string' ||
-    data.name.length < 1 ||
-    data.name.length > MAX_PLAYER_NAME_LEN ||
-    getUtf8ByteLength(data.name) > MAX_PLAYER_NAME_BYTES
-  ) {
+  if (typeof data.name !== 'string' || data.name.length < 1 || data.name.length > MAX_PLAYER_NAME_LEN) {
     return { ok: false, reason: 'Invalid player name' };
   }
   if (data.team !== undefined && data.team !== null && data.team !== 'red' && data.team !== 'blue') {
@@ -363,12 +249,7 @@ export function validateRoomReactionPayload(
   if (data.roomCode !== ctx.roomCode) {
     return { ok: false, reason: 'Room code mismatch' };
   }
-  if (
-    typeof data.playerName !== 'string' ||
-    data.playerName.length < 1 ||
-    data.playerName.length > MAX_PLAYER_NAME_LEN ||
-    getUtf8ByteLength(data.playerName) > MAX_PLAYER_NAME_BYTES
-  ) {
+  if (typeof data.playerName !== 'string' || data.playerName.length < 1 || data.playerName.length > MAX_PLAYER_NAME_LEN) {
     return { ok: false, reason: 'Invalid player name' };
   }
   if (!isValidReactionEmoji(data.emoji)) {
@@ -399,29 +280,13 @@ export function sanitizeMatchHistoryRecord(record: MatchHistoryRecord): MatchHis
       };
     });
 
-  const cleanMode = record.mode === 'team' ? 'team' : 'single';
-  const hasTeamConfig =
-    cleanMode === 'team' ||
-    record.teamScoringMethod !== undefined ||
-    record.teamNames !== undefined;
-
   return {
     id: isValidFirebaseId(record.id) ? record.id : `match_${Date.now().toString(36)}`,
     ownerUid: isValidFirebaseId(record.ownerUid) ? record.ownerUid : '',
     roomCode: isValidRoomCode(record.roomCode) ? record.roomCode.trim() : '0000',
     quizId: isValidFirebaseId(record.quizId) ? record.quizId : 'quiz',
-    quizTitle:
-      truncateUtf8Bytes(
-        (record.quizTitle || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN),
-        MAX_QUIZ_TITLE_BYTES
-      ) || 'เกมตอบคำถาม',
-    mode: cleanMode,
-    ...(hasTeamConfig
-      ? {
-          teamScoringMethod: resolveTeamScoringMethod(record.teamScoringMethod),
-          teamNames: sanitizeTeamNames(record.teamNames),
-        }
-      : {}),
+    quizTitle: (record.quizTitle || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถาม',
+    mode: record.mode === 'team' ? 'team' : 'single',
     totalQuestions: Math.max(1, Math.min(MAX_QUESTIONS_PER_QUIZ, Math.round(Number(record.totalQuestions) || 1))),
     totalPlayers: Math.max(0, Math.min(MAX_PLAYERS_PER_ROOM, cleanPlayers.length)),
     winningTeam:
@@ -455,26 +320,11 @@ export function validateMatchHistoryPayload(
   if (!isValidRoomCode(String(data.roomCode || ''))) {
     return { ok: false, reason: 'Invalid room code' };
   }
-  if (
-    typeof data.quizTitle !== 'string' ||
-    data.quizTitle.length < 1 ||
-    data.quizTitle.length > MAX_QUIZ_TITLE_LEN ||
-    getUtf8ByteLength(data.quizTitle) > MAX_QUIZ_TITLE_BYTES
-  ) {
+  if (typeof data.quizTitle !== 'string' || data.quizTitle.length < 1 || data.quizTitle.length > MAX_QUIZ_TITLE_LEN) {
     return { ok: false, reason: 'Invalid quiz title' };
   }
   if (data.mode !== 'single' && data.mode !== 'team') {
     return { ok: false, reason: 'Invalid mode' };
-  }
-  if (
-    data.teamScoringMethod !== undefined &&
-    data.teamScoringMethod !== 'total' &&
-    data.teamScoringMethod !== 'average'
-  ) {
-    return { ok: false, reason: 'Invalid team scoring method' };
-  }
-  if (data.teamNames !== undefined && !isValidTeamNamesPayload(data.teamNames)) {
-    return { ok: false, reason: 'Invalid team names' };
   }
   if (!Array.isArray(data.players) || data.players.length > MAX_PLAYERS_PER_ROOM) {
     return { ok: false, reason: 'Players summary out of bounds' };

@@ -9,12 +9,6 @@ import {
   writeLastActivityMs,
 } from '../utils/sessionTimeout';
 import { mapGoogleAuthError } from './authErrors';
-import {
-  MAX_USER_DISPLAY_NAME_BYTES,
-  MAX_USER_EMAIL_BYTES,
-  MAX_USER_PHOTO_URL_BYTES,
-  truncateUtf8Bytes,
-} from '../shared/firebaseValidation';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebaseClient';
 
 interface FirebaseContextValue {
@@ -37,15 +31,9 @@ async function syncUserProfile(user: User): Promise<void> {
   if (!user.emailVerified || !user.email) return;
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
-  const displayName =
-    truncateUtf8Bytes(
-      (user.displayName || user.email.split('@')[0] || 'ผู้เล่น').trim().slice(0, 80),
-      MAX_USER_DISPLAY_NAME_BYTES
-    ) || 'ผู้เล่น';
-  const email = truncateUtf8Bytes(user.email.trim(), MAX_USER_EMAIL_BYTES);
-  const photoUrl = user.photoURL
-    ? truncateUtf8Bytes(user.photoURL.trim(), MAX_USER_PHOTO_URL_BYTES)
-    : undefined;
+  const displayName = (user.displayName || user.email.split('@')[0] || 'ผู้เล่น').trim().slice(0, 80);
+  const email = user.email.trim().slice(0, 160);
+  const photoUrl = user.photoURL?.trim().slice(0, 512);
 
   try {
     const snap = await getDoc(userRef);

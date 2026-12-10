@@ -1,16 +1,4 @@
-import {
-  AnswerIndex,
-  AvatarId,
-  AVATARS,
-  DEFAULT_TEAM_NAMES,
-  MAX_TEAM_NAME_LEN,
-  PlayerPublic,
-  QuizQuestion,
-  RoomMode,
-  TeamId,
-  TeamNames,
-  TeamScoringMethod,
-} from './types';
+import { AnswerIndex, AvatarId, AVATARS, PlayerPublic, QuizQuestion, RoomMode, TeamId } from './types';
 
 export function generateRoomCode(existingCodes: Set<string>): string {
   if (existingCodes.size >= 9000) {
@@ -112,79 +100,6 @@ export function isValidTeamId(team: unknown): team is TeamId {
   return team === 'red' || team === 'blue';
 }
 
-export function resolveTeamScoringMethod(method: unknown): TeamScoringMethod {
-  return method === 'average' ? 'average' : 'total';
-}
-
-export const MAX_TEAM_NAME_BYTES = 96;
-
-export function getUtf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-export function truncateUtf8Bytes(value: string, maxBytes: number): string {
-  if (maxBytes <= 0 || !value) return '';
-  let bytes = 0;
-  let endIndex = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    let charBytes = 3;
-    let step = 1;
-    if (code < 0x80) {
-      charBytes = 1;
-    } else if (code < 0x800) {
-      charBytes = 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        charBytes = 4;
-        step = 2;
-      }
-    }
-    if (bytes + charBytes > maxBytes) {
-      break;
-    }
-    bytes += charBytes;
-    endIndex = i + step;
-    if (step === 2) {
-      i += 1;
-    }
-  }
-  return value.slice(0, endIndex);
-}
-
-export function sanitizeTeamNameInput(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string') return fallback;
-  const trimmed = truncateUtf8Bytes(raw.trim().slice(0, MAX_TEAM_NAME_LEN), MAX_TEAM_NAME_BYTES);
-  return trimmed.length > 0 ? trimmed : fallback;
-}
-
-export function resolveTeamNames(teamNames?: Partial<TeamNames> | null): TeamNames {
-  return {
-    red: sanitizeTeamNameInput(teamNames?.red, DEFAULT_TEAM_NAMES.red),
-    blue: sanitizeTeamNameInput(teamNames?.blue, DEFAULT_TEAM_NAMES.blue),
-  };
-}
-
 export function pickBalancedTeam(players: Array<{ team?: TeamId | null }>): TeamId {
   let redCount = 0;
   let blueCount = 0;
@@ -278,14 +193,11 @@ export interface TeamStanding {
   team: TeamId;
   label: string;
   totalScore: number;
-  averageScore: number;
-  displayScore: number;
   memberCount: number;
   correctCount: number;
 }
 
 export interface TeamStandingsSummary {
-  scoringMethod: TeamScoringMethod;
   red: TeamStanding;
   blue: TeamStanding;
   winner: TeamId | 'tie';
@@ -293,16 +205,7 @@ export interface TeamStandingsSummary {
   mvp: PlayerPublic | null;
 }
 
-export function computeTeamStandings(
-  players: PlayerPublic[],
-  options?: {
-    scoringMethod?: TeamScoringMethod;
-    teamNames?: Partial<TeamNames> | null;
-  }
-): TeamStandingsSummary {
-  const scoringMethod = resolveTeamScoringMethod(options?.scoringMethod);
-  const names = resolveTeamNames(options?.teamNames);
-
+export function computeTeamStandings(players: PlayerPublic[]): TeamStandingsSummary {
   let redScore = 0;
   let redMembers = 0;
   let redCorrect = 0;
@@ -326,36 +229,26 @@ export function computeTeamStandings(
     }
   }
 
-  const redAverage = redMembers > 0 ? Math.round(redScore / redMembers) : 0;
-  const blueAverage = blueMembers > 0 ? Math.round(blueScore / blueMembers) : 0;
-  const redDisplay = scoringMethod === 'average' ? redAverage : redScore;
-  const blueDisplay = scoringMethod === 'average' ? blueAverage : blueScore;
-
   const winner: TeamId | 'tie' =
-    redDisplay > blueDisplay ? 'red' : blueDisplay > redDisplay ? 'blue' : 'tie';
+    redScore > blueScore ? 'red' : blueScore > redScore ? 'blue' : 'tie';
 
   return {
-    scoringMethod,
     red: {
       team: 'red',
-      label: names.red,
+      label: TEAM_META.red.label,
       totalScore: redScore,
-      averageScore: redAverage,
-      displayScore: redDisplay,
       memberCount: redMembers,
       correctCount: redCorrect,
     },
     blue: {
       team: 'blue',
-      label: names.blue,
+      label: TEAM_META.blue.label,
       totalScore: blueScore,
-      averageScore: blueAverage,
-      displayScore: blueDisplay,
       memberCount: blueMembers,
       correctCount: blueCorrect,
     },
     winner,
-    scoreDiff: Math.abs(redDisplay - blueDisplay),
+    scoreDiff: Math.abs(redScore - blueScore),
     mvp,
   };
 }
@@ -568,15 +461,9 @@ export function exportResultsToCsv(
   players: PlayerPublic[],
   quizTitle: string,
   totalQuestions: number,
-  mode: RoomMode = 'single',
-  options?: {
-    teamNames?: Partial<TeamNames> | null;
-    teamScoringMethod?: TeamScoringMethod;
-  }
+  mode: RoomMode = 'single'
 ): string {
   const isTeam = mode === 'team';
-  const resolvedNames = resolveTeamNames(options?.teamNames);
-  const scoringMethod = resolveTeamScoringMethod(options?.teamScoringMethod);
   const header = isTeam
     ? ['อันดับ', 'ชื่อผู้เล่น', 'ทีม', 'ตัวละคร', 'คะแนนรวม', 'ตอบถูก', 'จำนวนข้อทั้งหมด', 'ความแม่นยำ (%)']
     : ['อันดับ', 'ชื่อผู้เล่น', 'ตัวละคร', 'คะแนนรวม', 'ตอบถูก', 'จำนวนข้อทั้งหมด', 'ความแม่นยำ (%)'];
@@ -588,7 +475,7 @@ export function exportResultsToCsv(
   for (const p of players) {
     const accuracy = totalQuestions > 0 ? Math.round((p.correctCount / totalQuestions) * 100) : 0;
     const avatarName = AVATARS.find((a) => a.id === p.avatarId)?.name ?? p.avatarId;
-    const teamLabel = isValidTeamId(p.team) ? resolvedNames[p.team] : '-';
+    const teamLabel = isValidTeamId(p.team) ? TEAM_META[p.team].label : '-';
     lines.push(
       (isTeam
         ? [
@@ -615,15 +502,9 @@ export function exportResultsToCsv(
   }
 
   if (isTeam) {
-    const summary = computeTeamStandings(players, {
-      scoringMethod,
-      teamNames: resolvedNames,
-    });
-    const ruleLabel = scoringMethod === 'average' ? 'สรุปคะแนนทีม (คะแนนเฉลี่ย/คน)' : 'สรุปคะแนนทีม (คะแนนรวม)';
+    const summary = computeTeamStandings(players);
     lines.push('');
-    lines.push(
-      `${escapeCsvCell(ruleLabel)},${escapeCsvCell(resolvedNames.red)},${escapeCsvCell(summary.red.displayScore)},${escapeCsvCell(resolvedNames.blue)},${escapeCsvCell(summary.blue.displayScore)}`
-    );
+    lines.push(`${escapeCsvCell('สรุปคะแนนทีม')},${escapeCsvCell(TEAM_META.red.label)},${escapeCsvCell(summary.red.totalScore)},${escapeCsvCell(TEAM_META.blue.label)},${escapeCsvCell(summary.blue.totalScore)}`);
   }
 
   return '\uFEFF' + lines.join('\n');
@@ -633,44 +514,33 @@ const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Z
 const SAFE_VIDEO_DATA_URL_RE = /^data:video\/(mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_YOUTUBE_ID_RE = /^[a-zA-Z0-9_-]{6,20}$/;
 
-const MAX_INLINE_IMAGE_DATA_BYTES = 700_000;
-const MAX_INLINE_VIDEO_DATA_BYTES = 2048;
-
 export function sanitizeSafeMediaUrl(
   url: string | undefined,
   kind: 'image' | 'video' = 'image'
 ): string {
   if (!url) return '';
   const trimmed = url.trim();
-  if (!trimmed || /[\r\n]/.test(trimmed)) return '';
+  if (!trimmed) return '';
 
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
     return trimmed;
   }
 
   if (kind === 'image' && SAFE_IMAGE_DATA_URL_RE.test(trimmed)) {
-    const normalized = trimmed.replace(
-      /^data:image\/([a-zA-Z]+);base64,/i,
-      (_, ext: string) => `data:image/${ext.toLowerCase()};base64,`
-    );
-    return getUtf8ByteLength(normalized) <= MAX_INLINE_IMAGE_DATA_BYTES ? normalized : '';
+    return trimmed;
   }
 
   if (kind === 'video' && SAFE_VIDEO_DATA_URL_RE.test(trimmed)) {
-    const normalized = trimmed.replace(
-      /^data:video\/([a-zA-Z]+);base64,/i,
-      (_, ext: string) => `data:video/${ext.toLowerCase()};base64,`
-    );
-    return getUtf8ByteLength(normalized) <= MAX_INLINE_VIDEO_DATA_BYTES ? normalized : '';
+    return trimmed;
   }
 
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return trimmed.replace(/^https?:/i, (scheme) => scheme.toLowerCase());
+      return trimmed;
     }
     if (parsed.protocol === 'blob:') {
-      return trimmed.replace(/^blob:/i, 'blob:');
+      return trimmed;
     }
   } catch {
     return '';

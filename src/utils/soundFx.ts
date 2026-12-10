@@ -1,11 +1,9 @@
 class SoundFxEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
-  private activeBuildupStop: (() => void) | null = null;
-  private activeBuildupMasterGain: GainNode | null = null;
 
-  private getContext(allowWhenMuted = false): AudioContext | null {
-    if (typeof window === 'undefined' || (!allowWhenMuted && this.muted)) return null;
+  private getContext(): AudioContext | null {
+    if (typeof window === 'undefined' || this.muted) return null;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -21,17 +19,6 @@ class SoundFxEngine {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    if (this.activeBuildupMasterGain && this.ctx) {
-      try {
-        this.activeBuildupMasterGain.gain.setTargetAtTime(
-          muted ? 0 : 0.85,
-          this.ctx.currentTime,
-          0.01
-        );
-      } catch {
-        // ignore audio context teardown errors
-      }
-    }
   }
 
   isMuted(): boolean {
@@ -68,144 +55,6 @@ class SoundFxEngine {
 
     osc.start(now);
     osc.stop(now + durationSec + 0.02);
-  }
-
-  /**
-   * Plays a 3-second suspenseful snare drumroll + ascending score-tally riser
-   * while team score bars animate upward, returning an idempotent stop handle.
-   */
-  startTeamScoreBuildup(durationMs = 3000): () => void {
-    if (this.activeBuildupStop) {
-      this.activeBuildupStop();
-    }
-
-    const ctx = this.getContext(false);
-    if (!ctx || durationMs <= 0) {
-      return () => {};
-    }
-
-    const totalSec = Math.max(0.4, durationMs / 1000);
-    const startTime = ctx.currentTime + 0.01;
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(this.muted ? 0 : 0.85, startTime);
-    masterGain.connect(ctx.destination);
-    this.activeBuildupMasterGain = masterGain;
-
-    // Synthesize a short white-noise buffer for crisp snare drumroll pulses
-    const sampleRate = ctx.sampleRate || 44100;
-    const noiseLen = Math.max(1, Math.floor(sampleRate * 0.075));
-    const noiseBuffer = ctx.createBuffer(1, noiseLen, sampleRate);
-    const channelData = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < noiseLen; i++) {
-      channelData[i] = (Math.random() * 2 - 1) * Math.exp((-i / noiseLen) * 3.5);
-    }
-
-    const scheduledNodes: Array<OscillatorNode | AudioBufferSourceNode> = [];
-
-    // Continuous subtle pitch riser underneath the drumroll
-    const riserOsc = ctx.createOscillator();
-    const riserGain = ctx.createGain();
-    riserOsc.type = 'triangle';
-    riserOsc.frequency.setValueAtTime(196, startTime);
-    riserOsc.frequency.exponentialRampToValueAtTime(523.25, startTime + totalSec);
-    riserGain.gain.setValueAtTime(0.0001, startTime);
-    riserGain.gain.exponentialRampToValueAtTime(0.045, startTime + totalSec * 0.85);
-    riserGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalSec);
-    riserOsc.connect(riserGain);
-    riserGain.connect(masterGain);
-    riserOsc.start(startTime);
-    riserOsc.stop(startTime + totalSec + 0.03);
-    scheduledNodes.push(riserOsc);
-
-    // Accelerating snare drumroll hits + rising score-tally ticks
-    let offset = 0;
-    let stepIndex = 0;
-    while (offset < totalSec - 0.04) {
-      const progress = Math.min(1, offset / totalSec);
-      const t = startTime + offset;
-
-      // Snare noise pulse
-      const noiseSrc = ctx.createBufferSource();
-      noiseSrc.buffer = noiseBuffer;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(1100 + progress * 900, t);
-      filter.Q.setValueAtTime(1.1, t);
-
-      const hitGain = ctx.createGain();
-      const snareAmp = 0.025 + progress * 0.055;
-      hitGain.gain.setValueAtTime(snareAmp, t);
-      hitGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
-
-      noiseSrc.connect(filter);
-      filter.connect(hitGain);
-      hitGain.connect(masterGain);
-      noiseSrc.start(t);
-      noiseSrc.stop(t + 0.075);
-      scheduledNodes.push(noiseSrc);
-
-      // Every 2nd hit gets a bright ascending score-counter tick
-      if (stepIndex % 2 === 0) {
-        const tickOsc = ctx.createOscillator();
-        const tickGain = ctx.createGain();
-        tickOsc.type = 'sine';
-        const tickFreq = 360 + progress * 540;
-        tickOsc.frequency.setValueAtTime(tickFreq, t);
-        tickGain.gain.setValueAtTime(0.0001, t);
-        tickGain.gain.exponentialRampToValueAtTime(0.03 + progress * 0.035, t + 0.008);
-        tickGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
-        tickOsc.connect(tickGain);
-        tickGain.connect(masterGain);
-        tickOsc.start(t);
-        tickOsc.stop(t + 0.065);
-        scheduledNodes.push(tickOsc);
-      }
-
-      // Accelerate interval from ~110ms down to ~48ms near the end
-      const intervalSec = 0.11 - progress * 0.062;
-      offset += intervalSec;
-      stepIndex += 1;
-    }
-
-    let cleanedUp = false;
-    const stop = () => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      window.clearTimeout(cleanupTimer);
-      if (this.activeBuildupStop === stop) {
-        this.activeBuildupStop = null;
-      }
-      if (this.activeBuildupMasterGain === masterGain) {
-        this.activeBuildupMasterGain = null;
-      }
-      try {
-        masterGain.gain.cancelScheduledValues(ctx.currentTime);
-        masterGain.gain.setValueAtTime(0, ctx.currentTime);
-      } catch {
-        // ignore
-      }
-      for (const node of scheduledNodes) {
-        try {
-          node.stop();
-        } catch {
-          // already stopped
-        }
-        try {
-          node.disconnect();
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        masterGain.disconnect();
-      } catch {
-        // ignore
-      }
-    };
-
-    const cleanupTimer = window.setTimeout(stop, Math.round(durationMs + 250));
-    this.activeBuildupStop = stop;
-    return stop;
   }
 
   /**

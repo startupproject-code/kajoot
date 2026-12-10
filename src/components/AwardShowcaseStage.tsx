@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FastForward, Swords } from 'lucide-react';
-import { resolveTeamNames, resolveTeamScoringMethod } from '../shared/quizLogic';
-import { PlayerPublic, RoomMode, TeamNames, TeamScoringMethod } from '../shared/types';
+import { PlayerPublic, RoomMode } from '../shared/types';
 import {
   SHOWCASE_AUDIO,
   SHOWCASE_TIMINGS,
@@ -18,8 +17,6 @@ interface AwardShowcaseStageProps {
   totalPlayers: number;
   players: PlayerPublic[];
   mode?: RoomMode;
-  scoringMethod?: TeamScoringMethod;
-  teamNames?: Partial<TeamNames> | null;
   muted: boolean;
   onComplete: () => void;
 }
@@ -35,13 +32,9 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
   totalPlayers,
   players,
   mode = 'single',
-  scoringMethod = 'total',
-  teamNames,
   muted,
   onComplete,
 }) => {
-  const resolvedTeamNames = resolveTeamNames(teamNames);
-  const resolvedScoringMethod = resolveTeamScoringMethod(scoringMethod);
   // Snapshot queue once at ceremony start so mid-showcase Firestore reads cannot restart timers
   const frozenPlayersRef = useRef<PlayerPublic[]>(players);
   const queue = useMemo(() => buildShowcaseQueue(frozenPlayersRef.current), []);
@@ -264,8 +257,6 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
           <TeamWinnerShowcaseStage
             players={frozenPlayersRef.current}
             muted={muted}
-            scoringMethod={resolvedScoringMethod}
-            teamNames={resolvedTeamNames}
             onComplete={() => setStageStep('PODIUM')}
           />
         </div>
@@ -274,7 +265,6 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
         <PodiumStage
           players={frozenPlayersRef.current}
           mode={mode}
-          teamNames={resolvedTeamNames}
           visiblePlaces={visiblePlaces}
           dimmed={isAnnouncementActive}
           newlyRevealedPlace={newlyRevealedPlace}
@@ -321,7 +311,6 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
                     {mode === 'team' && currentEntry.player.team && (
                       <TeamBadge
                         team={currentEntry.player.team}
-                        teamNames={resolvedTeamNames}
                         className="animate-showcase-name-slam px-3 py-1 text-sm sm:text-base shadow-lg"
                       />
                     )}
@@ -339,9 +328,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
               players={frozenPlayersRef.current}
               showWinner={true}
               showMvp={true}
-              scoringMethod={resolvedScoringMethod}
-              teamNames={resolvedTeamNames}
-              title={`สรุปผล Team Battle (${resolvedTeamNames.red} VS ${resolvedTeamNames.blue})`}
+              title="สรุปผล Team Battle (ทีมแดง VS ทีมน้ำเงิน)"
               compact={true}
             />
           ) : (
@@ -351,8 +338,7 @@ export const AwardShowcaseStage: React.FC<AwardShowcaseStageProps> = ({
             >
               <Swords className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                โหมด Team Battle ({resolvedTeamNames.red} VS {resolvedTeamNames.blue}) · กำลังรอลุ้น
-                {resolvedScoringMethod === 'average' ? 'ผลคะแนนเฉลี่ยทีมชนะ' : 'ผลรวมทีมชนะ'} และ MVP หลังประกาศอันดับที่ 1
+                โหมด Team Battle (ทีมแดง VS ทีมน้ำเงิน) · กำลังรอลุ้นผลรวมทีมชนะและ MVP หลังประกาศอันดับที่ 1
               </span>
             </div>
           )
