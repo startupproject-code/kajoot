@@ -1,10 +1,13 @@
 import { isValidPoseForAvatar } from './characterPoses';
 import {
+  getUtf8ByteLength,
   isValidAvatarId,
   isValidRoomCode,
+  MAX_TEAM_NAME_BYTES,
   resolveTeamNames,
   resolveTeamScoringMethod,
   sanitizeSafeMediaUrl,
+  truncateUtf8Bytes,
 } from './quizLogic';
 import {
   AnswerIndex,
@@ -22,83 +25,37 @@ import {
   TeamScoringMethod,
 } from './types';
 
-export { MAX_TEAM_NAME_LEN };
+export { getUtf8ByteLength, MAX_TEAM_NAME_BYTES, MAX_TEAM_NAME_LEN, truncateUtf8Bytes };
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const FIREBASE_ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
 export const MAX_FIREBASE_ID_LEN = 128;
 export const MAX_QUIZ_TITLE_LEN = 120;
+export const MAX_QUIZ_TITLE_BYTES = 480;
 export const MAX_QUIZ_DESC_LEN = 300;
+export const MAX_QUIZ_DESC_BYTES = 1200;
 export const MAX_QUESTIONS_PER_QUIZ = 100;
 export const MAX_QUESTION_TEXT_LEN = 500;
+export const MAX_QUESTION_TEXT_BYTES = 2000;
 export const MAX_OPTION_TEXT_LEN = 200;
+export const MAX_OPTION_TEXT_BYTES = 800;
 export const MAX_MEDIA_URL_LEN = 2048;
 export const MAX_IMAGE_DATA_URL_LEN = 700_000;
 export const MAX_PLAYER_NAME_LEN = 24;
+export const MAX_PLAYER_NAME_BYTES = 96;
 export const MAX_POSE_ID_LEN = 32;
 export const MAX_ANSWER_ID_LEN = 140;
 export const MAX_REACTION_SEQ = 1_000_000;
-
-export function getUtf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-export function truncateUtf8Bytes(value: string, maxBytes: number): string {
-  if (maxBytes <= 0 || !value) return '';
-  let bytes = 0;
-  let endIndex = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    let charBytes = 3;
-    let step = 1;
-    if (code < 0x80) {
-      charBytes = 1;
-    } else if (code < 0x800) {
-      charBytes = 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        charBytes = 4;
-        step = 2;
-      }
-    }
-    if (bytes + charBytes > maxBytes) {
-      break;
-    }
-    bytes += charBytes;
-    endIndex = i + step;
-    if (step === 2) {
-      i += 1;
-    }
-  }
-  return value.slice(0, endIndex);
-}
+export const MAX_USER_DISPLAY_NAME_BYTES = 320;
+export const MAX_USER_EMAIL_BYTES = 160;
+export const MAX_USER_PHOTO_URL_BYTES = 512;
 
 export function isValidFirebaseId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= MAX_FIREBASE_ID_LEN && FIREBASE_ID_PATTERN.test(id);
 }
 
 export function sanitizePlayerName(name: string): string {
-  return name.trim().slice(0, MAX_PLAYER_NAME_LEN);
+  return truncateUtf8Bytes(name.trim().slice(0, MAX_PLAYER_NAME_LEN), MAX_PLAYER_NAME_BYTES);
 }
 
 export function sanitizeTeamNames(names?: Partial<TeamNames> | null): TeamNames {
@@ -114,9 +71,11 @@ export function isValidTeamNamesPayload(names: unknown): names is TeamNames {
     typeof record.red === 'string' &&
     record.red.length >= 1 &&
     record.red.length <= MAX_TEAM_NAME_LEN &&
+    getUtf8ByteLength(record.red) <= MAX_TEAM_NAME_BYTES &&
     typeof record.blue === 'string' &&
     record.blue.length >= 1 &&
-    record.blue.length <= MAX_TEAM_NAME_LEN
+    record.blue.length <= MAX_TEAM_NAME_LEN &&
+    getUtf8ByteLength(record.blue) <= MAX_TEAM_NAME_BYTES
   );
 }
 
@@ -126,20 +85,38 @@ export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
     .map((q, idx) => {
       const cleanId = isValidFirebaseId(q.id) ? q.id : `q_${idx + 1}`;
       const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
-      const imageUrl = truncateUtf8Bytes(rawImg, MAX_IMAGE_DATA_URL_LEN);
-      const videoUrl = truncateUtf8Bytes(
-        sanitizeSafeMediaUrl(q.videoUrl, 'video'),
-        MAX_MEDIA_URL_LEN
-      );
+      const imageUrl = rawImg.startsWith('data:image/')
+        ? rawImg
+        : truncateUtf8Bytes(rawImg, MAX_IMAGE_DATA_URL_LEN);
+      const rawVid = sanitizeSafeMediaUrl(q.videoUrl, 'video');
+      const videoUrl = rawVid.startsWith('data:video/')
+        ? rawVid
+        : truncateUtf8Bytes(rawVid, MAX_MEDIA_URL_LEN);
 
       return {
         id: cleanId,
-        text: (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN) || `คำถามข้อที่ ${idx + 1}`,
+        text:
+          truncateUtf8Bytes(
+            (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN),
+            MAX_QUESTION_TEXT_BYTES
+          ) || `คำถามข้อที่ ${idx + 1}`,
         options: [
-          (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก A',
-          (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก B',
-          (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก C',
-          (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
+          truncateUtf8Bytes(
+            (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+            MAX_OPTION_TEXT_BYTES
+          ) || 'ตัวเลือก A',
+          truncateUtf8Bytes(
+            (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+            MAX_OPTION_TEXT_BYTES
+          ) || 'ตัวเลือก B',
+          truncateUtf8Bytes(
+            (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+            MAX_OPTION_TEXT_BYTES
+          ) || 'ตัวเลือก C',
+          truncateUtf8Bytes(
+            (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+            MAX_OPTION_TEXT_BYTES
+          ) || 'ตัวเลือก D',
         ] as [string, string, string, string],
         correctIndex: ([0, 1, 2, 3].includes(q.correctIndex) ? q.correctIndex : 0) as AnswerIndex,
         timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
@@ -149,12 +126,21 @@ export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
     });
 
   const rawCover = sanitizeSafeMediaUrl(quiz.coverImageUrl, 'image');
-  const coverImageUrl = truncateUtf8Bytes(rawCover, MAX_IMAGE_DATA_URL_LEN);
+  const coverImageUrl = rawCover.startsWith('data:image/')
+    ? rawCover
+    : truncateUtf8Bytes(rawCover, MAX_IMAGE_DATA_URL_LEN);
 
   return {
     id: isValidFirebaseId(quiz.id) ? quiz.id : `quiz_${Date.now().toString(36)}`,
-    title: (quiz.title || 'เกมตอบคำถามความรู้ทั่วไป').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถามความรู้ทั่วไป',
-    description: (quiz.description || '').trim().slice(0, MAX_QUIZ_DESC_LEN),
+    title:
+      truncateUtf8Bytes(
+        (quiz.title || 'เกมตอบคำถามความรู้ทั่วไป').trim().slice(0, MAX_QUIZ_TITLE_LEN),
+        MAX_QUIZ_TITLE_BYTES
+      ) || 'เกมตอบคำถามความรู้ทั่วไป',
+    description: truncateUtf8Bytes(
+      (quiz.description || '').trim().slice(0, MAX_QUIZ_DESC_LEN),
+      MAX_QUIZ_DESC_BYTES
+    ),
     ...(coverImageUrl ? { coverImageUrl } : {}),
     questions: cleanQuestions,
   };
@@ -165,20 +151,38 @@ export function buildPublicQuestionPayload(
   phase: RoomPhase
 ): PublicQuestionView {
   const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
-  const imageUrl = truncateUtf8Bytes(rawImg, MAX_IMAGE_DATA_URL_LEN);
-  const videoUrl = truncateUtf8Bytes(
-    sanitizeSafeMediaUrl(q.videoUrl, 'video'),
-    MAX_MEDIA_URL_LEN
-  );
+  const imageUrl = rawImg.startsWith('data:image/')
+    ? rawImg
+    : truncateUtf8Bytes(rawImg, MAX_IMAGE_DATA_URL_LEN);
+  const rawVid = sanitizeSafeMediaUrl(q.videoUrl, 'video');
+  const videoUrl = rawVid.startsWith('data:video/')
+    ? rawVid
+    : truncateUtf8Bytes(rawVid, MAX_MEDIA_URL_LEN);
 
   return {
     id: isValidFirebaseId(q.id) ? q.id : `q_${Date.now().toString(36)}`,
-    text: (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN) || 'คำถาม',
+    text:
+      truncateUtf8Bytes(
+        (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN),
+        MAX_QUESTION_TEXT_BYTES
+      ) || 'คำถาม',
     options: [
-      (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก A',
-      (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก B',
-      (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก C',
-      (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
+      truncateUtf8Bytes(
+        (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+        MAX_OPTION_TEXT_BYTES
+      ) || 'ตัวเลือก A',
+      truncateUtf8Bytes(
+        (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+        MAX_OPTION_TEXT_BYTES
+      ) || 'ตัวเลือก B',
+      truncateUtf8Bytes(
+        (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+        MAX_OPTION_TEXT_BYTES
+      ) || 'ตัวเลือก C',
+      truncateUtf8Bytes(
+        (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN),
+        MAX_OPTION_TEXT_BYTES
+      ) || 'ตัวเลือก D',
     ],
     timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
     ...(imageUrl ? { imageUrl } : {}),
@@ -271,7 +275,12 @@ export function validateRoomPlayerPayload(
   if (data.roomCode !== ctx.roomCode || !isValidRoomCode(String(data.roomCode))) {
     return { ok: false, reason: 'Room code mismatch' };
   }
-  if (typeof data.name !== 'string' || data.name.length < 1 || data.name.length > MAX_PLAYER_NAME_LEN) {
+  if (
+    typeof data.name !== 'string' ||
+    data.name.length < 1 ||
+    data.name.length > MAX_PLAYER_NAME_LEN ||
+    getUtf8ByteLength(data.name) > MAX_PLAYER_NAME_BYTES
+  ) {
     return { ok: false, reason: 'Invalid player name' };
   }
   if (data.team !== undefined && data.team !== null && data.team !== 'red' && data.team !== 'blue') {
@@ -354,7 +363,12 @@ export function validateRoomReactionPayload(
   if (data.roomCode !== ctx.roomCode) {
     return { ok: false, reason: 'Room code mismatch' };
   }
-  if (typeof data.playerName !== 'string' || data.playerName.length < 1 || data.playerName.length > MAX_PLAYER_NAME_LEN) {
+  if (
+    typeof data.playerName !== 'string' ||
+    data.playerName.length < 1 ||
+    data.playerName.length > MAX_PLAYER_NAME_LEN ||
+    getUtf8ByteLength(data.playerName) > MAX_PLAYER_NAME_BYTES
+  ) {
     return { ok: false, reason: 'Invalid player name' };
   }
   if (!isValidReactionEmoji(data.emoji)) {
@@ -396,7 +410,11 @@ export function sanitizeMatchHistoryRecord(record: MatchHistoryRecord): MatchHis
     ownerUid: isValidFirebaseId(record.ownerUid) ? record.ownerUid : '',
     roomCode: isValidRoomCode(record.roomCode) ? record.roomCode.trim() : '0000',
     quizId: isValidFirebaseId(record.quizId) ? record.quizId : 'quiz',
-    quizTitle: (record.quizTitle || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถาม',
+    quizTitle:
+      truncateUtf8Bytes(
+        (record.quizTitle || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN),
+        MAX_QUIZ_TITLE_BYTES
+      ) || 'เกมตอบคำถาม',
     mode: cleanMode,
     ...(hasTeamConfig
       ? {
@@ -437,7 +455,12 @@ export function validateMatchHistoryPayload(
   if (!isValidRoomCode(String(data.roomCode || ''))) {
     return { ok: false, reason: 'Invalid room code' };
   }
-  if (typeof data.quizTitle !== 'string' || data.quizTitle.length < 1 || data.quizTitle.length > MAX_QUIZ_TITLE_LEN) {
+  if (
+    typeof data.quizTitle !== 'string' ||
+    data.quizTitle.length < 1 ||
+    data.quizTitle.length > MAX_QUIZ_TITLE_LEN ||
+    getUtf8ByteLength(data.quizTitle) > MAX_QUIZ_TITLE_BYTES
+  ) {
     return { ok: false, reason: 'Invalid quiz title' };
   }
   if (data.mode !== 'single' && data.mode !== 'team') {

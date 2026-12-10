@@ -106,8 +106,6 @@ import {
   compressImageFileToDataUrl,
   estimateQuizPayloadBytes,
   MAX_FIRESTORE_QUIZ_BYTES,
-  MAX_INLINE_VIDEO_BYTES,
-  readFileAsDataUrl,
 } from '../utils/mediaUpload';
 import {
   MODERATOR_PRUNE_SWEEP_INTERVAL_MS,
@@ -954,13 +952,6 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         setCsvNotice({
           type: 'ok',
           text: `อัปโหลดรูปภาพเรียบร้อยแล้ว (ย่อขนาดเหลือ ${sizeKb} KB พร้อมแสดงผลและบันทึกลง Firestore)`,
-        });
-      } else if (file.size <= MAX_INLINE_VIDEO_BYTES) {
-        const videoDataUrl = await readFileAsDataUrl(file);
-        updateQuestion({ videoUrl: videoDataUrl });
-        setCsvNotice({
-          type: 'ok',
-          text: 'อัปโหลดวิดีโอขนาดเล็กเรียบร้อยแล้ว',
         });
       } else {
         const localObjectUrl = URL.createObjectURL(file);

@@ -116,9 +116,65 @@ export function resolveTeamScoringMethod(method: unknown): TeamScoringMethod {
   return method === 'average' ? 'average' : 'total';
 }
 
+export const MAX_TEAM_NAME_BYTES = 96;
+
+export function getUtf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+export function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !value) return '';
+  let bytes = 0;
+  let endIndex = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    let charBytes = 3;
+    let step = 1;
+    if (code < 0x80) {
+      charBytes = 1;
+    } else if (code < 0x800) {
+      charBytes = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        charBytes = 4;
+        step = 2;
+      }
+    }
+    if (bytes + charBytes > maxBytes) {
+      break;
+    }
+    bytes += charBytes;
+    endIndex = i + step;
+    if (step === 2) {
+      i += 1;
+    }
+  }
+  return value.slice(0, endIndex);
+}
+
 export function sanitizeTeamNameInput(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
-  const trimmed = raw.trim().slice(0, MAX_TEAM_NAME_LEN);
+  const trimmed = truncateUtf8Bytes(raw.trim().slice(0, MAX_TEAM_NAME_LEN), MAX_TEAM_NAME_BYTES);
   return trimmed.length > 0 ? trimmed : fallback;
 }
 
@@ -577,33 +633,44 @@ const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Z
 const SAFE_VIDEO_DATA_URL_RE = /^data:video\/(mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_YOUTUBE_ID_RE = /^[a-zA-Z0-9_-]{6,20}$/;
 
+const MAX_INLINE_IMAGE_DATA_BYTES = 700_000;
+const MAX_INLINE_VIDEO_DATA_BYTES = 2048;
+
 export function sanitizeSafeMediaUrl(
   url: string | undefined,
   kind: 'image' | 'video' = 'image'
 ): string {
   if (!url) return '';
   const trimmed = url.trim();
-  if (!trimmed) return '';
+  if (!trimmed || /[\r\n]/.test(trimmed)) return '';
 
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
     return trimmed;
   }
 
   if (kind === 'image' && SAFE_IMAGE_DATA_URL_RE.test(trimmed)) {
-    return trimmed.replace(/^data:image\/([a-zA-Z]+);base64,/i, (_, ext: string) => `data:image/${ext.toLowerCase()};base64,`);
+    const normalized = trimmed.replace(
+      /^data:image\/([a-zA-Z]+);base64,/i,
+      (_, ext: string) => `data:image/${ext.toLowerCase()};base64,`
+    );
+    return getUtf8ByteLength(normalized) <= MAX_INLINE_IMAGE_DATA_BYTES ? normalized : '';
   }
 
   if (kind === 'video' && SAFE_VIDEO_DATA_URL_RE.test(trimmed)) {
-    return trimmed.replace(/^data:video\/([a-zA-Z]+);base64,/i, (_, ext: string) => `data:video/${ext.toLowerCase()};base64,`);
+    const normalized = trimmed.replace(
+      /^data:video\/([a-zA-Z]+);base64,/i,
+      (_, ext: string) => `data:video/${ext.toLowerCase()};base64,`
+    );
+    return getUtf8ByteLength(normalized) <= MAX_INLINE_VIDEO_DATA_BYTES ? normalized : '';
   }
 
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return trimmed;
+      return trimmed.replace(/^https?:/i, (scheme) => scheme.toLowerCase());
     }
     if (parsed.protocol === 'blob:') {
-      return trimmed;
+      return trimmed.replace(/^blob:/i, 'blob:');
     }
   } catch {
     return '';

@@ -662,4 +662,66 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     assert.ok(getUtf8ByteLength(publicQ.videoUrl || '') <= MAX_MEDIA_URL_LEN);
     assert.equal('correctIndex' in publicQ, false);
   });
+
+  it('normalizes uppercase media protocols, strips CR/LF media URLs, drops oversized data:video URLs, and clamps 4-byte emoji UTF-8 payloads', async () => {
+    const {
+      getUtf8ByteLength,
+      MAX_PLAYER_NAME_BYTES,
+      MAX_QUIZ_TITLE_BYTES,
+      MAX_TEAM_NAME_BYTES,
+      sanitizeMatchHistoryRecord,
+    } = await import('./src/shared/firebaseValidation');
+    const { resolveTeamNames, sanitizeSafeMediaUrl } = await import('./src/shared/quizLogic');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    // Uppercase HTTP/HTTPS URLs normalize to lowercase; CR/LF injected URLs are rejected
+    assert.equal(sanitizeSafeMediaUrl('HTTPS://cdn.example.com/Pic.JPG', 'image'), 'https://cdn.example.com/Pic.JPG');
+    assert.equal(sanitizeSafeMediaUrl('HTTP://example.com/clip.mp4', 'video'), 'http://example.com/clip.mp4');
+    assert.equal(sanitizeSafeMediaUrl('https://example.com/clip.mp4\nevil', 'video'), '');
+    assert.equal(sanitizeSafeMediaUrl(`data:video/mp4;base64,${'A'.repeat(3000)}`, 'video'), '');
+
+    // Emoji + Thai clamping never exceeds Firestore byte budgets
+    const longEmojiName = '🔥'.repeat(30); // 120 bytes -> <= 24 chars AND <= 96 bytes
+    const cleanPlayerName = sanitizePlayerName(longEmojiName);
+    assert.ok(cleanPlayerName.length <= 24);
+    assert.ok(getUtf8ByteLength(cleanPlayerName) <= MAX_PLAYER_NAME_BYTES);
+
+    const cleanTeams = resolveTeamNames({
+      red: '🚀'.repeat(24) + 'ทีม',
+      blue: 'ก'.repeat(24),
+    });
+    assert.ok(getUtf8ByteLength(cleanTeams.red) <= MAX_TEAM_NAME_BYTES);
+    assert.ok(getUtf8ByteLength(cleanTeams.blue) <= MAX_TEAM_NAME_BYTES);
+
+    const historyClean = sanitizeMatchHistoryRecord({
+      id: 'match_1',
+      ownerUid: 'host-1',
+      roomCode: '4829',
+      quizId: 'q_1',
+      quizTitle: '🎯'.repeat(120),
+      mode: 'team',
+      totalQuestions: 5,
+      totalPlayers: 0,
+      winningTeam: null,
+      redScore: 0,
+      blueScore: 0,
+      topWinnerName: '🏆'.repeat(30),
+      topWinnerScore: 0,
+      players: [],
+      endedAtMs: 1700000000000,
+    });
+    assert.ok(getUtf8ByteLength(historyClean.quizTitle) <= MAX_QUIZ_TITLE_BYTES);
+    assert.ok(getUtf8ByteLength(historyClean.topWinnerName) <= MAX_PLAYER_NAME_BYTES);
+
+    // Rules structure checks for subcollection allow list, phase guards, and Tier 2b mode check
+    for (const text of [rulesText, prodRules]) {
+      assert.equal(text, prodRules);
+      assert.match(text, /allow list: if isVerifiedUser\(\) && isValidRoomCode\(roomCode\) && resource\.data\.hostUid == request\.auth\.uid;/);
+      assert.match(text, /existing\(\)\.phase in \['LOBBY', 'REVEAL', 'LEADERBOARD'\] && incoming\(\)\.phase == 'QUESTION'/);
+      assert.match(text, /incoming\(\)\.currentQuestionIndex == existing\(\)\.currentQuestionIndex \+ 1/);
+      assert.match(text, /data\.questionEndsAt <= data\.questionStartedAt \+ 180000/);
+      assert.match(text, /data\.phase == 'LOBBY'\s*&& get\(\/databases\/\$\(database\)\/documents\/rooms\/\$\(roomCode\)\)\.data\.mode == 'team'/);
+    }
+  });
 });
+

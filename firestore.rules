@@ -85,9 +85,9 @@ service cloud.firestore {
     function isSafeMediaUrl(url, allowEmpty) {
       return url is string && (
         (allowEmpty && url == '') ||
-        url.matches('^https?://.*') ||
-        url.matches('^/.*') ||
-        url.matches('^blob:.*') ||
+        url.matches('^[Hh][Tt][Tt][Pp][Ss]?://[^\\r\\n]+$') ||
+        url.matches('^/[^\\r\\n]*$') ||
+        url.matches('^[Bb][Ll][Oo][Bb]:[^\\r\\n]+$') ||
         url.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$') ||
         url.matches('^data:video/(mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=]+$')
       );
@@ -167,7 +167,9 @@ service cloud.firestore {
           && data.currentQuestion != null
           && data.questionStartedAt is number
           && data.questionEndsAt is number
+          && data.questionStartedAt > 0
           && data.questionEndsAt > data.questionStartedAt
+          && data.questionEndsAt <= data.questionStartedAt + 180000
         ))
         && data.answeredCount is int && data.answeredCount >= 0 && data.answeredCount <= 100
         && data.totalPlayers is int && data.totalPlayers >= 0 && data.totalPlayers <= 100
@@ -181,7 +183,7 @@ service cloud.firestore {
         && (data.leaderboard.size() == 0 || (
           data.leaderboard[0] is map
           && data.leaderboard[0].keys().hasAll(['id', 'name', 'avatarId', 'score', 'rank'])
-          && data.leaderboard[0].name is string && data.leaderboard[0].name.size() <= 96
+          && data.leaderboard[0].name is string && data.leaderboard[0].name.size() >= 1 && data.leaderboard[0].name.size() <= 96
           && data.leaderboard[0].score is int && data.leaderboard[0].score >= 0
         ))
         && data.createdAt is timestamp
@@ -286,12 +288,13 @@ service cloud.firestore {
         && (!('teamNames' in data) || isValidTeamNames(data.teamNames))
         && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
         && data.totalPlayers is int && data.totalPlayers >= 0 && data.totalPlayers <= 100
-        && (data.winningTeam == null || (data.winningTeam is string && data.winningTeam in ['red', 'blue', 'tie']))
+        && (data.winningTeam == null || (data.winningTeam is string && data.winningTeam.size() >= 3 && data.winningTeam.size() <= 4 && data.winningTeam in ['red', 'blue', 'tie']))
         && data.redScore is int && data.redScore >= 0
         && data.blueScore is int && data.blueScore >= 0
         && data.topWinnerName is string && data.topWinnerName.size() <= 96
         && data.topWinnerScore is int && data.topWinnerScore >= 0
         && data.players is list && data.players.size() <= 100
+        && (data.players.size() == 0 || data.players[0] is map)
         && data.endedAtMs is number && data.endedAtMs >= 0
         && data.createdAt is timestamp;
     }
@@ -320,7 +323,7 @@ service cloud.firestore {
       // /users/{userId}/quizzes/{quizId} — Saved Moderator Quiz Sets
       match /quizzes/{quizId} {
         allow get: if isValidId(userId) && isValidId(quizId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(quizId)
@@ -345,7 +348,7 @@ service cloud.firestore {
       // /users/{userId}/matchHistory/{historyId} — Immutable Match Summaries
       match /matchHistory/{historyId} {
         allow get: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerUid == request.auth.uid;
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(historyId)
@@ -394,9 +397,9 @@ service cloud.firestore {
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['teamScoringMethod', 'teamNames', 'updatedAt'])) ||
-            (incoming().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+            (existing().phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && incoming().phase == 'QUESTION' && incoming().currentQuestionIndex == existing().currentQuestionIndex + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
-            ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
+            (((incoming().phase == 'LEADERBOARD' && existing().phase == 'REVEAL') || (incoming().phase == 'SHOWCASE' && existing().phase == 'REVEAL') || (incoming().phase == 'ENDED' && existing().phase in ['QUESTION', 'REVEAL', 'LEADERBOARD', 'SHOWCASE'])) && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
           )) ||
           (existing().phase == 'ENDED'
             && incoming().phase == 'ENDED'
@@ -419,7 +422,7 @@ service cloud.firestore {
           && isValidRoomCode(roomCode)
           && isValidId(docId)
           && existing().hostUid == request.auth.uid;
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser() && isValidRoomCode(roomCode) && resource.data.hostUid == request.auth.uid;
         allow create: if isVerifiedUser()
           && isValidRoomCode(roomCode)
           && isValidId(docId)
@@ -447,7 +450,7 @@ service cloud.firestore {
       // /rooms/{roomCode}/players/{playerId} — Guest QR Players (Up to 100, Zero PII)
       match /players/{playerId} {
         allow get: if isValidRoomCode(roomCode) && isValidId(playerId);
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser() && isValidRoomCode(roomCode) && resource.data.hostUid == request.auth.uid;
 
         allow create: if isValidRoomCode(roomCode)
           && isValidId(playerId)
@@ -491,8 +494,9 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['team', 'updatedAt'])) ||
             // Tier 2: Guest player updates own display profile & connection status
             (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarId', 'poseId', 'connected', 'updatedAt'])) ||
-            // Tier 2b: Guest player updates own team only during LOBBY
+            // Tier 2b: Guest player updates own team only during LOBBY in team mode
             (get(/databases/$(database)/documents/rooms/$(roomCode)).data.phase == 'LOBBY'
+              && get(/databases/$(database)/documents/rooms/$(roomCode)).data.mode == 'team'
               && incoming().diff(existing()).affectedKeys().hasOnly(['team', 'updatedAt']))
           );
 
@@ -505,7 +509,7 @@ service cloud.firestore {
       // /rooms/{roomCode}/answers/{answerId} — Immutable Guest Answer Submissions
       match /answers/{answerId} {
         allow get: if isValidRoomCode(roomCode) && isValidAnswerId(answerId);
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser() && isValidRoomCode(roomCode) && resource.data.hostUid == request.auth.uid;
 
         allow create: if isValidRoomCode(roomCode)
           && isValidAnswerId(answerId)
@@ -527,7 +531,7 @@ service cloud.firestore {
       // /rooms/{roomCode}/reactions/{reactionId} — Bounded Live Emoji Reactions
       match /reactions/{reactionId} {
         allow get: if isValidRoomCode(roomCode) && isValidId(reactionId);
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser() && isValidRoomCode(roomCode) && resource.data.hostUid == request.auth.uid;
 
         allow create: if isValidRoomCode(roomCode)
           && isValidId(reactionId)
