@@ -49,6 +49,7 @@ import {
   FirestoreAnswerDoc,
   FirestorePlayerDoc,
   FirestoreRoomDoc,
+  getLastHostStartDiagnostic,
   getSyncedServerNowMs,
   hostAssignMissingTeamsInLobby,
   hostKickFirebasePlayer,
@@ -1587,6 +1588,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
               parsedError = null;
             }
           }
+          const startDiagnostic = getLastHostStartDiagnostic();
           return (
             <div
               role="alert"
@@ -1605,6 +1607,11 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                   <pre className="text-[11px] font-mono bg-black/30 rounded-lg p-2 overflow-x-auto text-red-200/90 whitespace-pre-wrap break-all">
                     {roomError}
                   </pre>
+                  {startDiagnostic && (
+                    <pre className="text-[11px] font-mono bg-black/30 rounded-lg p-2 overflow-x-auto text-amber-200/90 whitespace-pre-wrap break-all">
+                      diag: {startDiagnostic}
+                    </pre>
+                  )}
                 </>
               ) : (
                 roomError

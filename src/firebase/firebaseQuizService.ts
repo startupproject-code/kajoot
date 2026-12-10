@@ -72,6 +72,12 @@ export function getSyncedServerNowMs(): number {
   return serverClock.getEstimatedServerNowMs();
 }
 
+let lastHostStartDiagnostic: string | null = null;
+
+export function getLastHostStartDiagnostic(): string | null {
+  return lastHostStartDiagnostic;
+}
+
 export function getOrCreateGuestPlayerId(): string {
   try {
     const existing = window.localStorage.getItem(GUEST_PLAYER_STORAGE_KEY);
@@ -1249,28 +1255,33 @@ export async function hostStartOrAdvanceQuestion(params: {
 
       // Isolate room doc update vs player doc updates so exact failing path & payload are diagnosed
       const { playersNeedingReset, roomPayload } = prepareStartData(livePlayers);
+      lastHostStartDiagnostic = null;
       try {
         serverClock.beginWrite('room');
         await updateDoc(doc(db, 'rooms', code), roomPayload);
         serverClock.finishWrite('room');
       } catch (roomUpdateError) {
-        console.error('hostStartOrAdvanceQuestion roomUpdate rejected:', {
+        const diag = {
           code,
           existingPhase: liveRoom?.phase ?? null,
-          existingQuestionIndex: liveRoom?.currentQuestionIndex ?? null,
-          existingTotalQuestions: liveRoom?.totalQuestions ?? null,
-          incomingQuestionIndex: questionIndex,
+          existingQIdx: liveRoom?.currentQuestionIndex ?? null,
+          existingTotalQ: liveRoom?.totalQuestions ?? null,
+          incomingQIdx: questionIndex,
           totalPlayers: roomPayload.totalPlayers,
-          questionId: publicQuestion.id,
-          hasImage: Boolean(publicQuestion.imageUrl),
-          imagePrefix: publicQuestion.imageUrl ? publicQuestion.imageUrl.slice(0, 32) : null,
-          imageChars: publicQuestion.imageUrl?.length ?? 0,
-          hasVideo: Boolean(publicQuestion.videoUrl),
-          videoPrefix: publicQuestion.videoUrl ? publicQuestion.videoUrl.slice(0, 32) : null,
-          videoChars: publicQuestion.videoUrl?.length ?? 0,
-          questionStartedAt: now,
-          questionEndsAt,
-        });
+          qId: publicQuestion.id,
+          textLen: publicQuestion.text.length,
+          optLens: publicQuestion.options.map((o) => o.length),
+          timeLimitSec: publicQuestion.timeLimitSec,
+          hasImg: Boolean(publicQuestion.imageUrl),
+          imgPrefix: publicQuestion.imageUrl ? publicQuestion.imageUrl.slice(0, 32) : null,
+          imgLen: publicQuestion.imageUrl?.length ?? 0,
+          hasVid: Boolean(publicQuestion.videoUrl),
+          vidPrefix: publicQuestion.videoUrl ? publicQuestion.videoUrl.slice(0, 32) : null,
+          vidLen: publicQuestion.videoUrl?.length ?? 0,
+          deltaMs: questionEndsAt - now,
+        };
+        lastHostStartDiagnostic = JSON.stringify(diag);
+        console.error('hostStartOrAdvanceQuestion roomUpdate rejected:', diag);
         handleFirestoreError(roomUpdateError, OperationType.UPDATE, `rooms/${code}`);
       }
 
