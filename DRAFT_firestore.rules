@@ -88,8 +88,11 @@ service cloud.firestore {
         url.matches('^[Hh][Tt][Tt][Pp][Ss]?://[^\\r\\n]+$') ||
         url.matches('^/[^\\r\\n]*$') ||
         url.matches('^[Bb][Ll][Oo][Bb]:[^\\r\\n]+$') ||
-        url.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$') ||
-        url.matches('^data:video/(mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=]+$')
+        (url.size() >= 23 && url[0:22].lower() in ['data:image/png;base64,', 'data:image/jpg;base64,', 'data:image/gif;base64,']) ||
+        (url.size() >= 24 && url[0:23].lower() in ['data:image/jpeg;base64,', 'data:image/webp;base64,']) ||
+        (url.size() >= 23 && url[0:22].lower() in ['data:video/mp4;base64,', 'data:video/ogg;base64,']) ||
+        (url.size() >= 24 && url[0:23].lower() == 'data:video/webm;base64,') ||
+        (url.size() >= 29 && url[0:28].lower() == 'data:video/quicktime;base64,')
       );
     }
 

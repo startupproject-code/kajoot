@@ -723,5 +723,30 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
       assert.match(text, /data\.phase == 'LOBBY'\s*&& get\(\/databases\/\$\(database\)\/documents\/rooms\/\$\(roomCode\)\)\.data\.mode == 'team'/);
     }
   });
+
+  it('uses O(1) prefix slicing for Base64 data URLs in rules while blocking SVG/unsafe media URLs', async () => {
+    const { sanitizeSafeMediaUrl } = await import('./src/shared/quizLogic');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    for (const text of [rulesText, prodRules]) {
+      assert.equal(
+        /url\.matches\(['"]\^data:(image|video)/.test(text),
+        false,
+        'Rules must not run full-string regex matches across large Base64 payloads'
+      );
+      assert.match(text, /url\[0:22\]\.lower\(\) in \['data:image\/png;base64,', 'data:image\/jpg;base64,', 'data:image\/gif;base64,'\]/);
+      assert.match(text, /url\[0:23\]\.lower\(\) in \['data:image\/jpeg;base64,', 'data:image\/webp;base64,'\]/);
+      assert.match(text, /url\[0:22\]\.lower\(\) in \['data:video\/mp4;base64,', 'data:video\/ogg;base64,'\]/);
+      assert.match(text, /url\[0:23\]\.lower\(\) == 'data:video\/webm;base64,'/);
+      assert.match(text, /url\[0:28\]\.lower\(\) == 'data:video\/quicktime;base64,'/);
+    }
+
+    assert.equal(sanitizeSafeMediaUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=', 'image'), '');
+    assert.equal(sanitizeSafeMediaUrl('javascript:alert(1)', 'image'), '');
+    assert.equal(
+      sanitizeSafeMediaUrl('DATA:IMAGE/WEBP;base64,UklGRh4AAABXRUJQVlA4', 'image'),
+      'data:image/webp;base64,UklGRh4AAABXRUJQVlA4'
+    );
+  });
 });
 

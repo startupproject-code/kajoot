@@ -538,23 +538,28 @@ export async function hostUpdateLobbyQuiz(params: {
     throw new Error('ชุดคำถามต้องมีอย่างน้อย 1 ข้อ');
   }
 
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'rooms', params.code, 'hostData', 'quiz'), {
-    quiz: cleanQuiz,
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'rooms', params.code), {
-    quizTitle: cleanQuiz.title,
-    totalQuestions: cleanQuiz.questions.length,
-    updatedAt: serverTimestamp(),
-  });
+  const hostDataPath = `rooms/${params.code}/hostData/quiz`;
+  const roomPath = `rooms/${params.code}`;
+
+  try {
+    await updateDoc(doc(db, 'rooms', params.code, 'hostData', 'quiz'), {
+      quiz: cleanQuiz,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, hostDataPath);
+  }
 
   try {
     serverClock.beginWrite('room');
-    await batch.commit();
+    await updateDoc(doc(db, 'rooms', params.code), {
+      quizTitle: cleanQuiz.title,
+      totalQuestions: cleanQuiz.questions.length,
+      updatedAt: serverTimestamp(),
+    });
     serverClock.finishWrite('room');
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
+    handleFirestoreError(error, OperationType.UPDATE, roomPath);
   }
 
   return cleanQuiz;
@@ -666,13 +671,18 @@ export async function syncHostRoomStats(params: {
   answerCounts: [number, number, number, number];
 }): Promise<void> {
   const roomPath = `rooms/${params.code}`;
-  const ranked = rankPlayers(params.players);
+  const ranked = rankPlayers(normalizePlayersForRoom(params.players));
   try {
     serverClock.beginWrite('room');
     await updateDoc(doc(db, 'rooms', params.code), {
-      answeredCount: params.answeredCount,
+      answeredCount: toSafeNonNegativeInt(params.answeredCount, 0),
       totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
-      answerCounts: params.answerCounts,
+      answerCounts: [
+        toSafeNonNegativeInt(params.answerCounts[0], 0),
+        toSafeNonNegativeInt(params.answerCounts[1], 0),
+        toSafeNonNegativeInt(params.answerCounts[2], 0),
+        toSafeNonNegativeInt(params.answerCounts[3], 0),
+      ],
       leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
       updatedAt: serverTimestamp(),
     });
@@ -726,6 +736,33 @@ function toSafeNonNegativeInt(value: unknown, fallback = 0): number {
   return Number.isFinite(num) ? Math.max(0, Math.round(num)) : fallback;
 }
 
+function normalizePlayersForRoom(players: FirestorePlayerDoc[]): FirestorePlayerDoc[] {
+  return players.map((p) => {
+    const safeAvatarId = isValidAvatarId(String(p.avatarId)) ? p.avatarId : 'char_01';
+    const safePoseId = isValidPoseForAvatar(safeAvatarId, p.poseId)
+      ? String(p.poseId)
+      : DEFAULT_POSE_ID;
+    return {
+      ...p,
+      name: sanitizePlayerName(p.name || '') || 'ผู้เล่น',
+      avatarId: safeAvatarId,
+      poseId: safePoseId,
+      score: toSafeNonNegativeInt(p.score, 0),
+      streak: toSafeNonNegativeInt(p.streak, 0),
+      bestStreak: toSafeNonNegativeInt(p.bestStreak, 0),
+      correctCount: toSafeNonNegativeInt(p.correctCount, 0),
+      answeredCount: toSafeNonNegativeInt(p.answeredCount, 0),
+      lastPoints: toSafeNonNegativeInt(p.lastPoints, 0),
+      lastCorrect: typeof p.lastCorrect === 'boolean' ? p.lastCorrect : null,
+      lastChoice:
+        p.lastChoice === 0 || p.lastChoice === 1 || p.lastChoice === 2 || p.lastChoice === 3
+          ? p.lastChoice
+          : null,
+      connected: Boolean(p.connected),
+    };
+  });
+}
+
 function isFirestoreNotFoundError(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
   return code === 'not-found' || code === 'firestore/not-found';
@@ -772,7 +809,10 @@ export async function hostRebalanceTeamsInLobby(params: {
     const updatedPlayers = targetPlayers.map((p) =>
       updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id)! } : p
     );
-    const ranked = rankPlayers(updatedPlayers).slice(0, MAX_PLAYERS_PER_ROOM);
+    const ranked = rankPlayers(normalizePlayersForRoom(updatedPlayers)).slice(
+      0,
+      MAX_PLAYERS_PER_ROOM
+    );
     const validRankIds = new Set(ranked.map((r) => r.id));
 
     serverClock.beginWrite('room');
@@ -808,12 +848,42 @@ export async function hostRebalanceTeamsInLobby(params: {
           if (livePlayers.length < params.players.length) {
             return await commitRebalance(livePlayers);
           }
+          const updates = computeTeamRebalanceUpdates(livePlayers);
+          const ranked = rankPlayers(normalizePlayersForRoom(livePlayers)).slice(
+            0,
+            MAX_PLAYERS_PER_ROOM
+          );
+          for (const u of updates) {
+            try {
+              await updateDoc(doc(db, 'rooms', params.code, 'players', u.id), {
+                team: u.team,
+                updatedAt: serverTimestamp(),
+              });
+            } catch (playerErr) {
+              if (!isFirestoreNotFoundError(playerErr)) {
+                handleFirestoreError(
+                  playerErr,
+                  OperationType.UPDATE,
+                  `rooms/${params.code}/players/${u.id}`
+                );
+              }
+            }
+          }
+          await updateDoc(doc(db, 'rooms', params.code), {
+            totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+            leaderboard: ranked,
+            updatedAt: serverTimestamp(),
+          });
+          return livePlayers.map((p) => {
+            const match = updates.find((u) => u.id === p.id);
+            return match ? { ...p, team: match.team } : p;
+          });
         }
       } catch (retryError) {
-        handleFirestoreError(retryError, OperationType.WRITE, `rooms/${params.code}`);
+        handleFirestoreError(retryError, OperationType.UPDATE, `rooms/${params.code}`);
       }
     }
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${params.code}`);
   }
 }
 
@@ -831,7 +901,10 @@ export async function hostAssignMissingTeamsInLobby(params: {
     const updatedPlayers = targetPlayers.map((p) =>
       updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id)! } : p
     );
-    const ranked = rankPlayers(updatedPlayers).slice(0, MAX_PLAYERS_PER_ROOM);
+    const ranked = rankPlayers(normalizePlayersForRoom(updatedPlayers)).slice(
+      0,
+      MAX_PLAYERS_PER_ROOM
+    );
     const validRankIds = new Set(ranked.map((r) => r.id));
 
     serverClock.beginWrite('room');
@@ -867,12 +940,42 @@ export async function hostAssignMissingTeamsInLobby(params: {
           if (livePlayers.length < params.players.length) {
             return await commitAssign(livePlayers);
           }
+          const updates = computeMissingTeamAssignments(livePlayers);
+          const ranked = rankPlayers(normalizePlayersForRoom(livePlayers)).slice(
+            0,
+            MAX_PLAYERS_PER_ROOM
+          );
+          for (const u of updates) {
+            try {
+              await updateDoc(doc(db, 'rooms', params.code, 'players', u.id), {
+                team: u.team,
+                updatedAt: serverTimestamp(),
+              });
+            } catch (playerErr) {
+              if (!isFirestoreNotFoundError(playerErr)) {
+                handleFirestoreError(
+                  playerErr,
+                  OperationType.UPDATE,
+                  `rooms/${params.code}/players/${u.id}`
+                );
+              }
+            }
+          }
+          await updateDoc(doc(db, 'rooms', params.code), {
+            totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+            leaderboard: ranked,
+            updatedAt: serverTimestamp(),
+          });
+          return livePlayers.map((p) => {
+            const match = updates.find((u) => u.id === p.id);
+            return match ? { ...p, team: match.team } : p;
+          });
         }
       } catch (retryError) {
-        handleFirestoreError(retryError, OperationType.WRITE, `rooms/${params.code}`);
+        handleFirestoreError(retryError, OperationType.UPDATE, `rooms/${params.code}`);
       }
     }
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${params.code}`);
   }
 }
 
@@ -890,7 +993,7 @@ export async function hostSetPlayerTeamInLobby(params: {
     const updatedPlayers = targetPlayers.map((p) =>
       p.id === params.playerId ? { ...p, team: params.team } : p
     );
-    const ranked = rankPlayers(updatedPlayers);
+    const ranked = rankPlayers(normalizePlayersForRoom(updatedPlayers));
 
     const batch = writeBatch(db);
     if (includeTarget) {
@@ -927,14 +1030,14 @@ export async function hostSetPlayerTeamInLobby(params: {
       } catch (retryError) {
         handleFirestoreError(
           retryError,
-          OperationType.WRITE,
+          OperationType.UPDATE,
           `rooms/${params.code}/players/${params.playerId}`
         );
       }
     }
     handleFirestoreError(
       error,
-      OperationType.WRITE,
+      OperationType.UPDATE,
       `rooms/${params.code}/players/${params.playerId}`
     );
   }
@@ -966,7 +1069,10 @@ export async function hostSwitchLobbyMode(params: {
     const updatedPlayers = targetPlayers.map((p) =>
       updateMap.has(p.id) ? { ...p, team: updateMap.get(p.id) ?? null } : p
     );
-    const ranked = rankPlayers(updatedPlayers).slice(0, MAX_PLAYERS_PER_ROOM);
+    const ranked = rankPlayers(normalizePlayersForRoom(updatedPlayers)).slice(
+      0,
+      MAX_PLAYERS_PER_ROOM
+    );
     const validRankIds = new Set(ranked.map((r) => r.id));
 
     serverClock.beginWrite('room');
@@ -1005,10 +1111,10 @@ export async function hostSwitchLobbyMode(params: {
           }
         }
       } catch (retryError) {
-        handleFirestoreError(retryError, OperationType.WRITE, `rooms/${params.code}`);
+        handleFirestoreError(retryError, OperationType.UPDATE, `rooms/${params.code}`);
       }
     }
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${params.code}`);
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${params.code}`);
   }
 }
 
@@ -1025,19 +1131,14 @@ export async function hostStartOrAdvanceQuestion(params: {
   }
 
   const publicQuestion = buildPublicQuestionPayload(q, 'QUESTION');
-  const now = Math.round(getSyncedServerNowMs());
+  const rawNow = Math.round(getSyncedServerNowMs());
+  const now = Number.isFinite(rawNow) && rawNow > 0 ? rawNow : Date.now();
   const questionEndsAt = now + publicQuestion.timeLimitSec * 1000;
 
-  const commitStartBatch = async (targetPlayers: FirestorePlayerDoc[]): Promise<void> => {
+  const prepareStartData = (targetPlayers: FirestorePlayerDoc[]) => {
     const sourceById = new Map(targetPlayers.map((p) => [p.id, p]));
-    const resetPlayers = targetPlayers.map((p) => ({
+    const resetPlayers = normalizePlayersForRoom(targetPlayers).map((p) => ({
       ...p,
-      name: sanitizePlayerName(p.name) || 'ผู้เล่น',
-      score: toSafeNonNegativeInt(p.score, 0),
-      streak: toSafeNonNegativeInt(p.streak, 0),
-      bestStreak: toSafeNonNegativeInt(p.bestStreak, 0),
-      correctCount: toSafeNonNegativeInt(p.correctCount, 0),
-      answeredCount: toSafeNonNegativeInt(p.answeredCount, 0),
       lastPoints: 0,
       lastCorrect: null,
       lastChoice: null,
@@ -1059,6 +1160,25 @@ export async function hostStartOrAdvanceQuestion(params: {
       return needsStatsReset || (questionIndex > 0 && prev.rank !== p.rank);
     });
 
+    const roomPayload = {
+      phase: 'QUESTION' as const,
+      currentQuestionIndex: questionIndex,
+      currentQuestion: publicQuestion,
+      questionStartedAt: now,
+      questionEndsAt,
+      answeredCount: 0,
+      totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+      answerCounts: [0, 0, 0, 0] as [number, number, number, number],
+      leaderboard: ranked,
+      updatedAt: serverTimestamp(),
+    };
+
+    return { ranked, playersNeedingReset, roomPayload };
+  };
+
+  const commitStartBatch = async (targetPlayers: FirestorePlayerDoc[]): Promise<void> => {
+    const { playersNeedingReset, roomPayload } = prepareStartData(targetPlayers);
+
     serverClock.beginWrite('room');
     await commitPlayerWritesAndRoomUpdate({
       playerWrites: playersNeedingReset.map((p) => (batch) => {
@@ -1076,18 +1196,7 @@ export async function hostStartOrAdvanceQuestion(params: {
         });
       }),
       roomUpdate: (batch) => {
-        batch.update(doc(db, 'rooms', code), {
-          phase: 'QUESTION',
-          currentQuestionIndex: questionIndex,
-          currentQuestion: publicQuestion,
-          questionStartedAt: now,
-          questionEndsAt,
-          answeredCount: 0,
-          totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
-          answerCounts: [0, 0, 0, 0],
-          leaderboard: ranked,
-          updatedAt: serverTimestamp(),
-        });
+        batch.update(doc(db, 'rooms', code), roomPayload);
       },
     });
     serverClock.finishWrite('room');
@@ -1099,16 +1208,25 @@ export async function hostStartOrAdvanceQuestion(params: {
     if (isRecoverableMissingDocBatchError(error)) {
       let roomMissing = false;
       let endedRoom = false;
+      let alreadyStarted = false;
+      let liveRoom: FirestoreRoomDoc | null = null;
+      let livePlayers = players;
+
       try {
         const roomSnap = await getDocFresh(doc(db, 'rooms', code));
         if (!roomSnap.exists()) {
           roomMissing = true;
         } else {
-          const liveRoom = roomSnap.data() as FirestoreRoomDoc;
+          liveRoom = roomSnap.data() as FirestoreRoomDoc;
           if (liveRoom.phase === 'ENDED') {
             endedRoom = true;
+          } else if (
+            liveRoom.phase === 'QUESTION' &&
+            liveRoom.currentQuestionIndex === questionIndex
+          ) {
+            alreadyStarted = true;
           } else if (players.length > 0) {
-            const livePlayers = await filterExistingPlayersInRoom(code, players);
+            livePlayers = await filterExistingPlayersInRoom(code, players);
             if (livePlayers.length < players.length) {
               await commitStartBatch(livePlayers);
               return;
@@ -1116,16 +1234,74 @@ export async function hostStartOrAdvanceQuestion(params: {
           }
         }
       } catch (retryError) {
-        handleFirestoreError(retryError, OperationType.WRITE, `rooms/${code}`);
+        console.error('hostStartOrAdvanceQuestion recovery check failed:', retryError);
       }
+
       if (roomMissing) {
         throw new Error('ไม่พบห้องแข่งขันนี้ในระบบแล้ว กรุณาสร้างห้องใหม่อีกครั้ง');
       }
       if (endedRoom) {
         throw new Error('ห้องแข่งขันนี้จบเกมไปแล้ว กรุณาเปิดห้องใหม่');
       }
+      if (alreadyStarted) {
+        return;
+      }
+
+      // Isolate room doc update vs player doc updates so exact failing path & payload are diagnosed
+      const { playersNeedingReset, roomPayload } = prepareStartData(livePlayers);
+      try {
+        serverClock.beginWrite('room');
+        await updateDoc(doc(db, 'rooms', code), roomPayload);
+        serverClock.finishWrite('room');
+      } catch (roomUpdateError) {
+        console.error('hostStartOrAdvanceQuestion roomUpdate rejected:', {
+          code,
+          existingPhase: liveRoom?.phase ?? null,
+          existingQuestionIndex: liveRoom?.currentQuestionIndex ?? null,
+          existingTotalQuestions: liveRoom?.totalQuestions ?? null,
+          incomingQuestionIndex: questionIndex,
+          totalPlayers: roomPayload.totalPlayers,
+          questionId: publicQuestion.id,
+          hasImage: Boolean(publicQuestion.imageUrl),
+          imagePrefix: publicQuestion.imageUrl ? publicQuestion.imageUrl.slice(0, 32) : null,
+          imageChars: publicQuestion.imageUrl?.length ?? 0,
+          hasVideo: Boolean(publicQuestion.videoUrl),
+          videoPrefix: publicQuestion.videoUrl ? publicQuestion.videoUrl.slice(0, 32) : null,
+          videoChars: publicQuestion.videoUrl?.length ?? 0,
+          questionStartedAt: now,
+          questionEndsAt,
+        });
+        handleFirestoreError(roomUpdateError, OperationType.UPDATE, `rooms/${code}`);
+      }
+
+      for (const p of playersNeedingReset) {
+        try {
+          await updateDoc(doc(db, 'rooms', code, 'players', p.id), {
+            score: p.score,
+            streak: p.streak,
+            bestStreak: p.bestStreak,
+            correctCount: p.correctCount,
+            answeredCount: p.answeredCount,
+            lastPoints: 0,
+            lastCorrect: null,
+            lastChoice: null,
+            rank: p.rank,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (playerErr) {
+          if (questionIndex > 0 && !isFirestoreNotFoundError(playerErr)) {
+            handleFirestoreError(
+              playerErr,
+              OperationType.UPDATE,
+              `rooms/${code}/players/${p.id}`
+            );
+          }
+          console.warn(`Non-fatal player reset skip for ${p.id}:`, playerErr);
+        }
+      }
+      return;
     }
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${code}`);
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${code}`);
   }
 }
 
@@ -1286,10 +1462,10 @@ export async function hostRevealCurrentQuestion(params: {
           }
         }
       } catch (retryError) {
-        handleFirestoreError(retryError, OperationType.WRITE, `rooms/${code}`);
+        handleFirestoreError(retryError, OperationType.UPDATE, `rooms/${code}`);
       }
     }
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${code}`);
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${code}`);
   }
 }
 
@@ -1303,7 +1479,7 @@ export async function hostTransitionPhase(params: {
   const { code, phase, quiz, currentQuestionIndex, players } = params;
   const q = currentQuestionIndex >= 0 ? quiz.questions[currentQuestionIndex] : null;
   const publicQuestion = q ? buildPublicQuestionPayload(q, phase) : null;
-  const ranked = rankPlayers(players);
+  const ranked = rankPlayers(normalizePlayersForRoom(players));
 
   try {
     await updateDoc(doc(db, 'rooms', code), {
@@ -1541,7 +1717,7 @@ export async function hostKickFirebasePlayer(params: {
 }): Promise<void> {
   const { code, playerId, players } = params;
   const remaining = players.filter((p) => p.id !== playerId);
-  const ranked = rankPlayers(remaining);
+  const ranked = rankPlayers(normalizePlayersForRoom(remaining));
   const batch = writeBatch(db);
   batch.delete(doc(db, 'rooms', code, 'players', playerId));
   batch.update(doc(db, 'rooms', code), {
@@ -1591,7 +1767,7 @@ export async function hostPruneDisconnectedPlayers(params: {
 
   const removeSet = new Set(uniqueIds);
   const remaining = params.players.filter((p) => !removeSet.has(p.id));
-  const ranked = rankPlayers(remaining);
+  const ranked = rankPlayers(normalizePlayersForRoom(remaining));
 
   const buildRoomPatch = () => {
     const roomPatch: Record<string, unknown> = {

@@ -1341,6 +1341,14 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         }
       }
 
+      if (roomDoc.totalQuestions !== activeLiveQuiz.questions.length) {
+        const syncedQuiz = await hostUpdateLobbyQuiz({
+          code: activeRoomCode,
+          quiz: activeLiveQuiz,
+        });
+        setActiveLiveQuiz(syncedQuiz);
+      }
+
       await hostStartOrAdvanceQuestion({
         code: activeRoomCode,
         quiz: activeLiveQuiz,
@@ -1562,15 +1570,48 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
           </div>
         </header>
 
-        {roomError && (
-          <div
-            role="alert"
-            data-testid="host-room-error"
-            className="mx-auto mt-4 max-w-2xl rounded-xl bg-red-950 border border-red-500 px-4 py-3 text-sm text-red-200"
-          >
-            {roomError}
-          </div>
-        )}
+        {roomError && (() => {
+          let parsedError: {
+            error?: string;
+            operationType?: string;
+            path?: string | null;
+          } | null = null;
+          if (roomError.trim().startsWith('{')) {
+            try {
+              parsedError = JSON.parse(roomError) as {
+                error?: string;
+                operationType?: string;
+                path?: string | null;
+              };
+            } catch {
+              parsedError = null;
+            }
+          }
+          return (
+            <div
+              role="alert"
+              data-testid="host-room-error"
+              className="mx-auto mt-4 max-w-2xl rounded-xl bg-red-950 border border-red-500 px-4 py-3 text-sm text-red-200 space-y-1.5"
+            >
+              {parsedError ? (
+                <>
+                  <p className="font-bold text-red-100">
+                    ไม่สามารถบันทึกข้อมูลห้องได้ ({parsedError.operationType || 'write'} ·{' '}
+                    {parsedError.path || activeRoomCode || ''})
+                  </p>
+                  <p className="text-xs text-red-200/90">
+                    กรุณารีเฟรชหน้าจอ (F5) หรือสร้างห้องใหม่ หากเปิดจากลิงก์แชร์สาธารณะให้กด Publish อัปเดตแอปก่อน
+                  </p>
+                  <pre className="text-[11px] font-mono bg-black/30 rounded-lg p-2 overflow-x-auto text-red-200/90 whitespace-pre-wrap break-all">
+                    {roomError}
+                  </pre>
+                </>
+              ) : (
+                roomError
+              )}
+            </div>
+          );
+        })()}
 
         {/* PHASE: LOBBY */}
         {roomState.phase === 'LOBBY' && (() => {
