@@ -10,6 +10,7 @@
 7. **Server Timestamp & Safe Media URL Integrity**: `createdAt`, `updatedAt`, `joinedAt`, and `submittedAt` must equal `request.time`. Media fields (`coverImageUrl`, `imageUrl`, `videoUrl`) reject `javascript:` and `data:image/svg+xml` payloads.
 8. **Bounded Live Reaction Invariant**: Guest reactions live at `/rooms/{roomCode}/reactions/{playerUid}` (at most 1 document per joined player, `<= 100` docs per room), accept only curated allowlisted emojis, and are blocked while `room.phase == 'QUESTION'`.
 9. **Immutable Owner-Only Match History Invariant**: Completed match snapshots under `/users/{userId}/matchHistory/{historyId}` are readable, creatable, and deletable exclusively by the verified owner (`ownerUid == userId == request.auth.uid`) and cannot be edited after creation (`allow update: if false`).
+10. **Host-Only Team Configuration Invariant**: `teamScoringMethod` (`'total'` | `'average'`) and `teamNames` (`red`/`blue`, 1–24 chars each) may only be configured by the verified Room Host (`hostUid == request.auth.uid`) during `phase == 'LOBBY'` (or at room creation), and remain locked once the match starts.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated Room Create**: `request.auth == null` creating `/rooms/4829` -> `PERMISSION_DENIED`.

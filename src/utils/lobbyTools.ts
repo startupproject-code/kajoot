@@ -1,6 +1,6 @@
 import { DEFAULT_POSE_ID, isValidPoseForAvatar } from '../shared/characterPoses';
-import { MAX_PLAYER_NAME_LEN, MAX_QUIZ_TITLE_LEN, sanitizeMatchHistoryRecord } from '../shared/firebaseValidation';
-import { computeTeamStandings, isValidAvatarId, isValidRoomCode, isValidTeamId } from '../shared/quizLogic';
+import { MAX_PLAYER_NAME_LEN, MAX_QUIZ_TITLE_LEN, sanitizeMatchHistoryRecord, sanitizeTeamNames } from '../shared/firebaseValidation';
+import { computeTeamStandings, isValidAvatarId, isValidRoomCode, isValidTeamId, resolveTeamScoringMethod } from '../shared/quizLogic';
 import {
   MatchHistoryRecord,
   MAX_PLAYERS_PER_ROOM,
@@ -9,6 +9,8 @@ import {
   ReactionEmoji,
   RoomMode,
   RoomReaction,
+  TeamNames,
+  TeamScoringMethod,
 } from '../shared/types';
 
 export const MAX_FLOATING_REACTIONS = 18;
@@ -83,6 +85,8 @@ export function buildMatchHistoryRecord(params: {
   roomCode: string;
   quiz: QuizSet;
   mode: RoomMode;
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: Partial<TeamNames> | null;
   players: PlayerPublic[];
   endedAtMs?: number;
   historyId?: string;
@@ -98,7 +102,14 @@ export function buildMatchHistoryRecord(params: {
     .slice(0, MAX_PLAYERS_PER_ROOM);
 
   const isTeam = params.mode === 'team';
-  const standings = isTeam ? computeTeamStandings(sortedPlayers) : null;
+  const safeMethod = resolveTeamScoringMethod(params.teamScoringMethod);
+  const safeNames = sanitizeTeamNames(params.teamNames);
+  const standings = isTeam
+    ? computeTeamStandings(sortedPlayers, {
+        scoringMethod: safeMethod,
+        teamNames: safeNames,
+      })
+    : null;
   const topWinner = sortedPlayers[0];
 
   const rawId = params.historyId ?? `match_${cleanCode}_${endedAtMs.toString(36)}`;
@@ -109,11 +120,17 @@ export function buildMatchHistoryRecord(params: {
     quizId: params.quiz.id || 'quiz',
     quizTitle: (params.quiz.title || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN),
     mode: isTeam ? 'team' : 'single',
+    ...(isTeam
+      ? {
+          teamScoringMethod: safeMethod,
+          teamNames: safeNames,
+        }
+      : {}),
     totalQuestions: Math.max(1, params.quiz.questions.length || 1),
     totalPlayers: sortedPlayers.length,
     winningTeam: standings ? standings.winner : null,
-    redScore: standings ? standings.red.totalScore : 0,
-    blueScore: standings ? standings.blue.totalScore : 0,
+    redScore: standings ? standings.red.displayScore : 0,
+    blueScore: standings ? standings.blue.displayScore : 0,
     topWinnerName: topWinner ? topWinner.name : '',
     topWinnerScore: topWinner ? topWinner.score : 0,
     players: sortedPlayers.map((p, idx) => ({

@@ -122,6 +122,26 @@ describe('showcaseLogic', () => {
     assert.equal(tied.scoreDiff, 0);
     assert.equal(tied.mvp?.id, 'p_1');
     assert.equal(SHOWCASE_TIMINGS.RANK_1_CELEBRATION_MS, 3800);
+
+    // Uneven teams: 2 Red players (2000 + 1000 = 3000, avg 1500) vs 1 Blue player (2200, avg 2200)
+    const avgSummary = buildShowcaseTeamSummary(
+      [
+        makePlayer(1, 2200, 'blue'),
+        makePlayer(2, 2000, 'red'),
+        makePlayer(3, 1000, 'red'),
+      ],
+      {
+        scoringMethod: 'average',
+        teamNames: { red: 'ห้อง 6/1', blue: 'ห้อง 6/2' },
+      }
+    );
+    assert.equal(avgSummary.scoringMethod, 'average');
+    assert.equal(avgSummary.red.label, 'ห้อง 6/1');
+    assert.equal(avgSummary.blue.label, 'ห้อง 6/2');
+    assert.equal(avgSummary.red.displayScore, 1500);
+    assert.equal(avgSummary.blue.displayScore, 2200);
+    assert.equal(avgSummary.winner, 'blue');
+    assert.equal(avgSummary.scoreDiff, 700);
   });
 
   it('verifies team winner showcase assets exist on disk and bar chart state animates smoothly from 0 to total', () => {

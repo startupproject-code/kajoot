@@ -148,5 +148,29 @@ describe('lobbyTools pure utilities', () => {
     assert.equal(singleRecord.winningTeam, null);
     assert.equal(singleRecord.redScore, 0);
     assert.equal(singleRecord.blueScore, 0);
+
+    const avgTeamRecord = buildMatchHistoryRecord({
+      ownerUid: 'host-1',
+      roomCode: '4829',
+      quiz: sampleQuiz,
+      mode: 'team',
+      teamScoringMethod: 'average',
+      teamNames: { red: 'ทีมฝ่ายขาย', blue: 'ทีมการตลาด' },
+      players: [
+        samplePlayers[0],
+        { ...samplePlayers[0], id: 'p_100000000003', name: 'น้องฟ้า', score: 950, rank: 3 },
+        samplePlayers[1],
+      ],
+      endedAtMs: 1_700_000_000_456,
+    });
+    // Red total = 2800 across 2 -> avg 1400; Blue total = 1620 across 1 -> avg 1620
+    assert.equal(avgTeamRecord.teamScoringMethod, 'average');
+    assert.deepEqual(avgTeamRecord.teamNames, {
+      red: 'ทีมฝ่ายขาย',
+      blue: 'ทีมการตลาด',
+    });
+    assert.equal(avgTeamRecord.redScore, 1400);
+    assert.equal(avgTeamRecord.blueScore, 1620);
+    assert.equal(avgTeamRecord.winningTeam, 'blue');
   });
 });

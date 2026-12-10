@@ -518,5 +518,148 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     );
     assert.equal(crossUserHistory.ok, false);
   });
-});
 
+  it('validates teamScoringMethod (total/average) and bounded custom teamNames in rules and payloads', async () => {
+    const { validateMatchHistoryPayload } = await import('./src/shared/firebaseValidation');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    for (const text of [rulesText, prodRules]) {
+      assert.match(text, /function isValidTeamScoringMethod\(method\)/);
+      assert.match(text, /function isValidTeamNames\(names\)/);
+      assert.match(
+        text,
+        /affectedKeys\(\)\.hasOnly\(\['teamScoringMethod', 'teamNames', 'updatedAt'\]\)/
+      );
+    }
+
+    const okRoom = validateRoomPayload({
+      authUid: 'host-1',
+      emailVerified: true,
+      roomCode: '4829',
+      hostUid: 'host-1',
+      mode: 'team',
+      teamScoringMethod: 'average',
+      teamNames: { red: 'แผนก IT', blue: 'ฝ่ายบัญชี' },
+      phase: 'LOBBY',
+      currentQuestion: null,
+      totalPlayers: 0,
+      leaderboard: [],
+    });
+    assert.equal(okRoom.ok, true);
+
+    const badRoomMethod = validateRoomPayload({
+      authUid: 'host-1',
+      emailVerified: true,
+      roomCode: '4829',
+      hostUid: 'host-1',
+      mode: 'team',
+      teamScoringMethod: 'median' as unknown as 'total',
+      phase: 'LOBBY',
+      currentQuestion: null,
+      totalPlayers: 0,
+      leaderboard: [],
+    });
+    assert.equal(badRoomMethod.ok, false);
+
+    const badRoomTeamNames = validateRoomPayload({
+      authUid: 'host-1',
+      emailVerified: true,
+      roomCode: '4829',
+      hostUid: 'host-1',
+      mode: 'team',
+      teamNames: { red: 'X'.repeat(25), blue: 'Blue' },
+      phase: 'LOBBY',
+      currentQuestion: null,
+      totalPlayers: 0,
+      leaderboard: [],
+    });
+    assert.equal(badRoomTeamNames.ok, false);
+
+    const okHistoryTeam = validateMatchHistoryPayload(
+      {
+        id: 'match_4829_team_avg',
+        ownerUid: 'host-1',
+        roomCode: '4829',
+        quizTitle: 'Team Cup',
+        mode: 'team',
+        teamScoringMethod: 'average',
+        teamNames: { red: 'ทีม A', blue: 'ทีม B' },
+        players: [],
+        endedAtMs: 1700000000000,
+      },
+      { authUid: 'host-1', emailVerified: true, userId: 'host-1', historyId: 'match_4829_team_avg' }
+    );
+    assert.equal(okHistoryTeam.ok, true);
+
+    const badHistoryTeam = validateMatchHistoryPayload(
+      {
+        id: 'match_4829_team_bad',
+        ownerUid: 'host-1',
+        roomCode: '4829',
+        quizTitle: 'Team Cup',
+        mode: 'team',
+        teamScoringMethod: 'invalid',
+        teamNames: { red: 'ทีม A', blue: 'ทีม B' },
+        players: [],
+        endedAtMs: 1700000000000,
+      },
+      { authUid: 'host-1', emailVerified: true, userId: 'host-1', historyId: 'match_4829_team_bad' }
+    );
+    assert.equal(badHistoryTeam.ok, false);
+  });
+
+  it('supports Thai UTF-8 text within UI char limits in rules and clamps QUESTION payloads safely', async () => {
+    const {
+      getUtf8ByteLength,
+      truncateUtf8Bytes,
+      MAX_MEDIA_URL_LEN,
+      MAX_PLAYER_NAME_LEN,
+      MAX_TEAM_NAME_LEN,
+      MAX_QUESTION_TEXT_LEN,
+      MAX_OPTION_TEXT_LEN,
+    } = await import('./src/shared/firebaseValidation');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    // Default Thai team name "ทีมน้ำเงิน" is 10 JS chars but 30 UTF-8 bytes
+    assert.equal(getUtf8ByteLength('ทีมน้ำเงิน'), 30);
+    // Max 24 Thai/emoji chars can reach up to 96 UTF-8 bytes
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_TEAM_NAME_LEN)), 72);
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_PLAYER_NAME_LEN)), 72);
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_QUESTION_TEXT_LEN)), 1500);
+    assert.equal(getUtf8ByteLength('ก'.repeat(MAX_OPTION_TEXT_LEN)), 600);
+
+    for (const text of [rulesText, prodRules]) {
+      assert.match(text, /names\.red\.size\(\) <= 96/);
+      assert.match(text, /names\.blue\.size\(\) <= 96/);
+      assert.match(text, /q\.text\.size\(\) <= 2000/);
+      assert.match(text, /q\.options\[0\]\.size\(\) <= 800/);
+      assert.match(text, /data\.quizTitle\.size\(\) <= 480/);
+      assert.match(text, /data\.leaderboard\[0\]\.name\.size\(\) <= 96/);
+    }
+
+    // Long Thai video URL query stays within Firestore 2048-byte bound
+    const longThaiVideoUrl = `https://example.com/video.mp4?title=${'ก'.repeat(900)}`;
+    const clampedUrl = truncateUtf8Bytes(longThaiVideoUrl, MAX_MEDIA_URL_LEN);
+    assert.ok(getUtf8ByteLength(clampedUrl) <= MAX_MEDIA_URL_LEN);
+
+    // buildPublicQuestionPayload never emits empty strings, invalid timeLimitSec, or correctIndex during QUESTION
+    const publicQ = buildPublicQuestionPayload(
+      {
+        id: 'q_thai_long',
+        text: '   ',
+        options: ['', '  ', 'ค'.repeat(250), 'ง'],
+        correctIndex: 9 as unknown as 0,
+        timeLimitSec: 0,
+        videoUrl: longThaiVideoUrl,
+      },
+      'QUESTION'
+    );
+    assert.equal(publicQ.text, 'คำถาม');
+    assert.equal(publicQ.options[0], 'ตัวเลือก A');
+    assert.equal(publicQ.options[1], 'ตัวเลือก B');
+    assert.equal(publicQ.options[2].length, MAX_OPTION_TEXT_LEN);
+    assert.equal(publicQ.timeLimitSec, 20);
+    assert.ok(getUtf8ByteLength(publicQ.videoUrl || '') <= MAX_MEDIA_URL_LEN);
+    assert.equal('correctIndex' in publicQ, false);
+  });
+});
