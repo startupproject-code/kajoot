@@ -996,7 +996,7 @@ export async function hostStartOrAdvanceQuestion(params: {
     const batch = writeBatch(db);
     for (const p of ranked) {
       const prev = sourceById.get(p.id);
-      const needsResetOrRank =
+      const needsStatsReset =
         !prev ||
         prev.score !== p.score ||
         prev.streak !== p.streak ||
@@ -1005,8 +1005,9 @@ export async function hostStartOrAdvanceQuestion(params: {
         prev.answeredCount !== p.answeredCount ||
         prev.lastPoints !== 0 ||
         prev.lastCorrect !== null ||
-        prev.lastChoice !== null ||
-        prev.rank !== p.rank;
+        prev.lastChoice !== null;
+      const needsResetOrRank =
+        needsStatsReset || (questionIndex > 0 && prev.rank !== p.rank);
       if (!needsResetOrRank) continue;
 
       const pRef = doc(db, 'rooms', code, 'players', p.id);
@@ -1046,10 +1047,13 @@ export async function hostStartOrAdvanceQuestion(params: {
     await commitStartBatch(players);
   } catch (error) {
     if (isRecoverableMissingDocBatchError(error)) {
+      let roomMissing = false;
       let endedRoom = false;
       try {
         const roomSnap = await getDoc(doc(db, 'rooms', code));
-        if (roomSnap.exists()) {
+        if (!roomSnap.exists()) {
+          roomMissing = true;
+        } else {
           const liveRoom = roomSnap.data() as FirestoreRoomDoc;
           if (liveRoom.phase === 'ENDED') {
             endedRoom = true;
@@ -1063,6 +1067,9 @@ export async function hostStartOrAdvanceQuestion(params: {
         }
       } catch (retryError) {
         handleFirestoreError(retryError, OperationType.WRITE, `rooms/${code}`);
+      }
+      if (roomMissing) {
+        throw new Error('ไม่พบห้องแข่งขันนี้ในระบบแล้ว กรุณาสร้างห้องใหม่อีกครั้ง');
       }
       if (endedRoom) {
         throw new Error('ห้องแข่งขันนี้จบเกมไปแล้ว กรุณาเปิดห้องใหม่');
