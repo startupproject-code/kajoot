@@ -421,7 +421,8 @@ service cloud.firestore {
         && incoming().code == existing().code
         && incoming().hostUid == existing().hostUid
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && incoming().currentQuestionIndex == existing().currentQuestionIndex + 1;
         
 
       allow delete: if isVerifiedUser()
