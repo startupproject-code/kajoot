@@ -89,25 +89,21 @@ service cloud.firestore {
       return emoji is string && emoji.size() >= 1 && emoji.size() <= 16 && emoji in ['👏', '🔥', '❤️', '😂', '🎉', '😮'];
     }
 
+    function isValidImageMime(mime) {
+      return mime is string && mime in ['image/png', 'image/jpg', 'image/jpeg', 'image/gif', 'image/webp'];
+    }
+
     function isSafeMediaUrl(url, allowEmpty) {
-      // Check O(1) Data URL prefixes BEFORE any regex .matches() so large Base64 payloads
-      // (up to ~700KB) never trigger Firestore RE2 complexity/length limits, while still blocking
-      // data:image/svg+xml, javascript:, and protocol-relative // URLs.
+      // Avoid string range slicing (url[0:N]) which throws CEL evaluation errors in Firestore Rules;
+      // use anchored RE2 regexes instead and support split imageMime/imageData for large Base64 payloads.
       return url is string && (
         (allowEmpty && url == '') ||
-        (url.size() >= 23 && url[0:22].lower() == 'data:image/png;base64,') ||
-        (url.size() >= 23 && url[0:22].lower() == 'data:image/jpg;base64,') ||
-        (url.size() >= 23 && url[0:22].lower() == 'data:image/gif;base64,') ||
-        (url.size() >= 24 && url[0:23].lower() == 'data:image/jpeg;base64,') ||
-        (url.size() >= 24 && url[0:23].lower() == 'data:image/webp;base64,') ||
-        (url.size() >= 23 && url[0:22].lower() == 'data:video/mp4;base64,') ||
-        (url.size() >= 23 && url[0:22].lower() == 'data:video/ogg;base64,') ||
-        (url.size() >= 24 && url[0:23].lower() == 'data:video/webm;base64,') ||
-        (url.size() >= 29 && url[0:28].lower() == 'data:video/quicktime;base64,') ||
+        (url.size() <= 700000 && url.matches('^(?i:data:image/(png|jpg|jpeg|gif|webp);base64,).*')) ||
+        (url.size() <= 2048 && url.matches('^(?i:data:video/(mp4|ogg|webm|quicktime);base64,).*')) ||
         (url.size() <= 8192 && (
-          url.matches('^https?://.*') ||
-          url.matches('^blob:.*') ||
-          (url.size() >= 1 && url[0:1] == '/' && (url.size() == 1 || url[0:2] != '//'))
+          url.matches('^(?i:https?://).*') ||
+          url.matches('^(?i:blob:).*') ||
+          url.matches('^/([^/].*)?$')
         ))
       );
     }
@@ -128,12 +124,15 @@ service cloud.firestore {
 
     function isValidSavedQuiz(data, userId, quizId) {
       return data.keys().hasAll(['id', 'ownerUid', 'title', 'description', 'questions', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'title', 'description', 'coverImageUrl', 'questions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'title', 'description', 'coverImageUrl', 'coverImageMime', 'coverImageData', 'questions', 'createdAt', 'updatedAt'])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id == quizId
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId && data.ownerUid == request.auth.uid
         && isBoundedText(data.title, 1, 120, 480)
         && isBoundedText(data.description, 0, 300, 1200)
         && (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 700000 && isSafeMediaUrl(data.coverImageUrl, true)))
+        && (!('coverImageMime' in data) || (data.coverImageMime is string && (data.coverImageMime == '' || isValidImageMime(data.coverImageMime))))
+        && (!('coverImageData' in data) || (data.coverImageData is string && data.coverImageData.size() <= 700000))
+        && (!('coverImageMime' in data) || data.coverImageMime == '' || ('coverImageData' in data && data.coverImageData is string && data.coverImageData.size() >= 4))
         && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 100
         && data.questions[0] is map
         && data.createdAt is timestamp
@@ -143,7 +142,7 @@ service cloud.firestore {
     function isValidPublicQuestion(q, phase) {
       return q is map
         && q.keys().hasAll(['id', 'text', 'options', 'timeLimitSec'])
-        && q.keys().hasOnly(['id', 'text', 'options', 'timeLimitSec', 'imageUrl', 'videoUrl', 'correctIndex'])
+        && q.keys().hasOnly(['id', 'text', 'options', 'timeLimitSec', 'imageUrl', 'imageMime', 'imageData', 'videoUrl', 'correctIndex'])
         && q.id is string && q.id.size() >= 1 && q.id.size() <= 128
         && isBoundedText(q.text, 1, 500, 2000)
         && q.options is list && q.options.size() == 4
@@ -153,8 +152,22 @@ service cloud.firestore {
         && isBoundedText(q.options[3], 1, 200, 800)
         && q.timeLimitSec is number && q.timeLimitSec >= 5 && q.timeLimitSec <= 180
         && (!('imageUrl' in q) || (q.imageUrl is string && q.imageUrl.size() <= 700000 && isSafeMediaUrl(q.imageUrl, false)))
+        && (
+          (!('imageMime' in q) && !('imageData' in q)) ||
+          (
+            ('imageMime' in q) && ('imageData' in q)
+            && !('imageUrl' in q)
+            && isValidImageMime(q.imageMime)
+            && q.imageData is string
+            && q.imageData.size() >= 4
+            && q.imageData.size() <= 700000
+          )
+        )
         && (!('videoUrl' in q) || (q.videoUrl is string && q.videoUrl.size() <= 2048 && isSafeMediaUrl(q.videoUrl, false)))
-        && (phase != 'QUESTION' ? (!('correctIndex' in q) || (q.correctIndex is int && q.correctIndex >= 0 && q.correctIndex <= 3)) : !('correctIndex' in q));
+        && (
+          (phase == 'QUESTION' && !('correctIndex' in q)) ||
+          (phase != 'QUESTION' && (!('correctIndex' in q) || (q.correctIndex is int && q.correctIndex >= 0 && q.correctIndex <= 3)))
+        );
     }
 
     function isValidRoom(data, roomCode) {
@@ -359,7 +372,7 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'coverImageUrl', 'questions', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'coverImageUrl', 'coverImageMime', 'coverImageData', 'questions', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(quizId) && isOwner(userId);
       }
 

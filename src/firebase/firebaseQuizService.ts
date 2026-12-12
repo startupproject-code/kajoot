@@ -36,10 +36,14 @@ import {
   isValidReactionEmoji,
   MAX_PLAYER_NAME_LEN,
   MAX_REACTION_SEQ,
+  normalizePublicQuestionForView,
+  resolveMediaFieldsToUrl,
+  resolvePublicQuestionImageUrl,
   sanitizeMatchHistoryRecord,
   sanitizePlayerName,
   sanitizeQuizForFirebase,
   sanitizeTeamNames,
+  splitImageDataUrl,
 } from '../shared/firebaseValidation';
 import { computeRemainingQuestionStats } from '../utils/playerPresenceLogic';
 import { computeRemainingSeconds, ServerClockTracker } from '../utils/questionTimerSync';
@@ -206,7 +210,7 @@ export function roomDocToPublicState(
     phase: room.phase,
     currentQuestionIndex: room.currentQuestionIndex,
     totalQuestions: room.totalQuestions,
-    currentQuestion: room.currentQuestion,
+    currentQuestion: normalizePublicQuestionForView(room.currentQuestion),
     questionStartedAt: room.questionStartedAt,
     questionEndsAt: room.questionEndsAt,
     remainingSec,
@@ -384,6 +388,26 @@ async function deletePlayerDocsInChunks(
 // ===========================================================================
 // SAVED QUIZZES (Moderator persistence under /users/{uid}/quizzes/default)
 // ===========================================================================
+function buildCoverImageFields(coverImageUrl: string | undefined): {
+  coverImageUrl: string;
+  coverImageMime: string;
+  coverImageData: string;
+} {
+  const split = splitImageDataUrl(coverImageUrl);
+  if (split) {
+    return {
+      coverImageUrl: '',
+      coverImageMime: split.imageMime,
+      coverImageData: split.imageData,
+    };
+  }
+  return {
+    coverImageUrl: coverImageUrl ?? '',
+    coverImageMime: '',
+    coverImageData: '',
+  };
+}
+
 export async function loadSavedDefaultQuiz(uid: string): Promise<QuizSet | null> {
   const path = `users/${uid}/quizzes/default`;
   try {
@@ -394,13 +418,20 @@ export async function loadSavedDefaultQuiz(uid: string): Promise<QuizSet | null>
       title: string;
       description: string;
       coverImageUrl?: string;
+      coverImageMime?: string;
+      coverImageData?: string;
       questions: QuizSet['questions'];
     };
+    const resolvedCover = resolveMediaFieldsToUrl({
+      imageUrl: data.coverImageUrl,
+      imageMime: data.coverImageMime,
+      imageData: data.coverImageData,
+    });
     return sanitizeQuizForFirebase({
       id: data.id,
       title: data.title,
       description: data.description || '',
-      ...(data.coverImageUrl ? { coverImageUrl: data.coverImageUrl } : {}),
+      ...(resolvedCover ? { coverImageUrl: resolvedCover } : {}),
       questions: data.questions || [],
     });
   } catch (error) {
@@ -412,6 +443,7 @@ export async function saveDefaultQuizForUser(uid: string, quiz: QuizSet): Promis
   const clean = sanitizeQuizForFirebase(quiz);
   const path = `users/${uid}/quizzes/default`;
   const ref = doc(db, 'users', uid, 'quizzes', 'default');
+  const coverFields = buildCoverImageFields(clean.coverImageUrl);
 
   try {
     await ensureUserProfileExists(uid);
@@ -422,7 +454,7 @@ export async function saveDefaultQuizForUser(uid: string, quiz: QuizSet): Promis
         ownerUid: uid,
         title: clean.title,
         description: clean.description,
-        coverImageUrl: clean.coverImageUrl ?? '',
+        ...coverFields,
         questions: clean.questions,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -431,7 +463,7 @@ export async function saveDefaultQuizForUser(uid: string, quiz: QuizSet): Promis
       await updateDoc(ref, {
         title: clean.title,
         description: clean.description,
-        coverImageUrl: clean.coverImageUrl ?? '',
+        ...coverFields,
         questions: clean.questions,
         updatedAt: serverTimestamp(),
       });
@@ -453,13 +485,20 @@ export async function loadAllSavedQuizzes(uid: string): Promise<QuizSet[]> {
           title: string;
           description?: string;
           coverImageUrl?: string;
+          coverImageMime?: string;
+          coverImageData?: string;
           questions?: QuizSet['questions'];
         };
+        const resolvedCover = resolveMediaFieldsToUrl({
+          imageUrl: data.coverImageUrl,
+          imageMime: data.coverImageMime,
+          imageData: data.coverImageData,
+        });
         return sanitizeQuizForFirebase({
           id: data.id || d.id,
           title: data.title || 'ชุดคำถามใหม่',
           description: data.description || '',
-          ...(data.coverImageUrl ? { coverImageUrl: data.coverImageUrl } : {}),
+          ...(resolvedCover ? { coverImageUrl: resolvedCover } : {}),
           questions: data.questions || [],
         });
       })
@@ -474,6 +513,7 @@ export async function saveQuizForUser(uid: string, quiz: QuizSet): Promise<QuizS
   const quizId = clean.id;
   const path = `users/${uid}/quizzes/${quizId}`;
   const ref = doc(db, 'users', uid, 'quizzes', quizId);
+  const coverFields = buildCoverImageFields(clean.coverImageUrl);
 
   try {
     await ensureUserProfileExists(uid);
@@ -484,7 +524,7 @@ export async function saveQuizForUser(uid: string, quiz: QuizSet): Promise<QuizS
         ownerUid: uid,
         title: clean.title,
         description: clean.description,
-        coverImageUrl: clean.coverImageUrl ?? '',
+        ...coverFields,
         questions: clean.questions,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -493,7 +533,7 @@ export async function saveQuizForUser(uid: string, quiz: QuizSet): Promise<QuizS
       await updateDoc(ref, {
         title: clean.title,
         description: clean.description,
-        coverImageUrl: clean.coverImageUrl ?? '',
+        ...coverFields,
         questions: clean.questions,
         updatedAt: serverTimestamp(),
       });
@@ -1121,7 +1161,8 @@ export async function hostStartOrAdvanceQuestion(params: {
   }));
   const ranked = rankPlayers(resetPlayers);
 
-  const imgPrefixMatch = publicQuestion.imageUrl?.match(/^(data:[^;,]+;base64|https?:|blob:|\/)/i);
+  const resolvedImageUrl = resolvePublicQuestionImageUrl(publicQuestion);
+  const imgPrefixMatch = resolvedImageUrl?.match(/^(data:[^;,]+;base64|https?:|blob:|\/)/i);
   lastHostStartDiagnostic = {
     code,
     projectId: firebaseRuntimeConfig.projectId,
@@ -1129,9 +1170,9 @@ export async function hostStartOrAdvanceQuestion(params: {
     questionIndex,
     quizQuestionsCount: quiz.questions.length,
     totalPlayers: ranked.length,
-    hasImageUrl: Boolean(publicQuestion.imageUrl),
-    imageUrlLen: publicQuestion.imageUrl?.length ?? 0,
-    imagePrefix: imgPrefixMatch ? imgPrefixMatch[1].toLowerCase() : publicQuestion.imageUrl ? 'other' : 'none',
+    hasImageUrl: Boolean(resolvedImageUrl),
+    imageUrlLen: resolvedImageUrl?.length ?? 0,
+    imagePrefix: imgPrefixMatch ? imgPrefixMatch[1].toLowerCase() : resolvedImageUrl ? 'other' : 'none',
     hasVideoUrl: Boolean(publicQuestion.videoUrl),
     timeLimitSec: publicQuestion.timeLimitSec,
     now,

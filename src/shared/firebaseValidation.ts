@@ -32,7 +32,74 @@ export const MAX_TEAM_NAME_BYTES = MAX_TEAM_NAME_LEN * 4;
 export const MAX_POSE_ID_LEN = 32;
 export const MAX_ANSWER_ID_LEN = 140;
 export const MAX_REACTION_SEQ = 1_000_000;
+export const SAFE_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpg',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+const IMAGE_DATA_URL_SPLIT_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
 export { MAX_TEAM_NAME_LEN };
+
+export function splitImageDataUrl(
+  rawUrl: string | undefined
+): { imageMime: string; imageData: string } | null {
+  const safe = sanitizeSafeMediaUrl(rawUrl, 'image');
+  if (!safe || safe.length > MAX_IMAGE_DATA_URL_LEN) return null;
+  const match = safe.match(IMAGE_DATA_URL_SPLIT_RE);
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  if (!SAFE_IMAGE_MIME_TYPES.has(mime)) return null;
+  return {
+    imageMime: mime,
+    imageData: match[2],
+  };
+}
+
+export function resolveMediaFieldsToUrl(fields: {
+  imageUrl?: unknown;
+  imageMime?: unknown;
+  imageData?: unknown;
+}): string | undefined {
+  if (typeof fields.imageUrl === 'string' && fields.imageUrl.trim()) {
+    const safe = sanitizeSafeMediaUrl(fields.imageUrl, 'image');
+    if (safe) return safe;
+  }
+  if (typeof fields.imageMime === 'string' && typeof fields.imageData === 'string') {
+    const mime = fields.imageMime.trim().toLowerCase();
+    const data = fields.imageData.trim();
+    if (SAFE_IMAGE_MIME_TYPES.has(mime) && data.length >= 4) {
+      const safe = sanitizeSafeMediaUrl(`data:${mime};base64,${data}`, 'image');
+      if (safe) return safe;
+    }
+  }
+  return undefined;
+}
+
+export function resolvePublicQuestionImageUrl(
+  q: PublicQuestionView | null | undefined
+): string | undefined {
+  if (!q) return undefined;
+  return resolveMediaFieldsToUrl(q);
+}
+
+export function normalizePublicQuestionForView(
+  q: PublicQuestionView | null | undefined
+): PublicQuestionView | null {
+  if (!q) return null;
+  const resolvedImageUrl = resolvePublicQuestionImageUrl(q);
+  const resolvedVideoUrl = q.videoUrl ? sanitizeSafeMediaUrl(q.videoUrl, 'video') : '';
+  return {
+    id: q.id,
+    text: q.text,
+    options: q.options,
+    timeLimitSec: q.timeLimitSec,
+    ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
+    ...(resolvedVideoUrl ? { videoUrl: resolvedVideoUrl } : {}),
+    ...(q.correctIndex !== undefined ? { correctIndex: q.correctIndex } : {}),
+  };
+}
 
 export function clampCleanText(
   input: unknown,
@@ -171,6 +238,8 @@ export function buildPublicQuestionPayload(
       : rawImg?.startsWith('data:')
       ? ''
       : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
+  const splitDataImg = imageUrl ? splitImageDataUrl(imageUrl) : null;
+
   const rawVideo = sanitizeSafeMediaUrl(q.videoUrl, 'video');
   const videoUrl =
     rawVideo && rawVideo.length <= MAX_MEDIA_URL_LEN
@@ -193,7 +262,14 @@ export function buildPublicQuestionPayload(
       clampCleanText(q.options?.[3], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
     ],
     timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
-    ...(imageUrl ? { imageUrl } : {}),
+    ...(splitDataImg
+      ? {
+          imageMime: splitDataImg.imageMime,
+          imageData: splitDataImg.imageData,
+        }
+      : imageUrl
+      ? { imageUrl }
+      : {}),
     ...(videoUrl ? { videoUrl } : {}),
     ...(phase !== 'QUESTION' ? { correctIndex: safeCorrectIndex } : {}),
   };

@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import {
   buildPublicQuestionPayload,
   clampCleanText,
+  normalizePublicQuestionForView,
+  resolvePublicQuestionImageUrl,
   sanitizePlayerName,
   sanitizeQuizForFirebase,
+  splitImageDataUrl,
   validateRoomAnswerPayload,
   validateRoomPlayerPayload,
   validateRoomPayload,
@@ -230,8 +233,11 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     assert.equal(res.ok, false);
   });
 
-  it('preserves compressed Base64 images up to 500KB for Firestore without truncation', () => {
+  it('preserves compressed Base64 images up to 500KB for Firestore without regex or truncation errors', () => {
     const sampleDataUrl = `data:image/jpeg;base64,${'A'.repeat(450_000)}`;
+    const webp73kUrl = `data:image/webp;base64,${'U'.repeat(73_552)}`;
+    assert.equal(webp73kUrl.length, 73_575);
+
     const sanitized = sanitizeQuizForFirebase({
       id: 'quiz_1',
       title: 'Test Quiz',
@@ -244,16 +250,36 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
           options: ['A', 'B', 'C', 'D'],
           correctIndex: 0,
           timeLimitSec: 20,
-          imageUrl: sampleDataUrl,
+          imageUrl: webp73kUrl,
+        },
+        {
+          id: 'q_2',
+          text: 'Question 2',
+          options: ['A', 'B', 'C', 'D'],
+          correctIndex: 1,
+          timeLimitSec: 20,
+          imageUrl: 'https://example.com/photo.webp',
         },
       ],
     });
     assert.equal(sanitized.coverImageUrl?.length, sampleDataUrl.length);
-    assert.equal(sanitized.questions[0].imageUrl?.length, sampleDataUrl.length);
+    assert.equal(sanitized.questions[0].imageUrl?.length, webp73kUrl.length);
 
-    const publicQ = buildPublicQuestionPayload(sanitized.questions[0], 'QUESTION');
-    assert.equal(publicQ.imageUrl?.length, sampleDataUrl.length);
+    const publicQ1 = buildPublicQuestionPayload(sanitized.questions[0], 'QUESTION');
+    assert.equal(publicQ1.imageUrl, undefined);
+    assert.equal(publicQ1.imageMime, 'image/webp');
+    assert.equal(publicQ1.imageData?.length, 73_552);
+    assert.equal(resolvePublicQuestionImageUrl(publicQ1), webp73kUrl);
+    assert.equal(normalizePublicQuestionForView(publicQ1)?.imageUrl, webp73kUrl);
+
+    const publicQ2 = buildPublicQuestionPayload(sanitized.questions[1], 'QUESTION');
+    assert.equal(publicQ2.imageUrl, 'https://example.com/photo.webp');
+    assert.equal(publicQ2.imageMime, undefined);
+    assert.equal(publicQ2.imageData, undefined);
+
+    assert.equal(splitImageDataUrl('data:image/svg+xml;base64,PHN2Zz4='), null);
     assert.match(rulesText, /q\.imageUrl\.size\(\) <= 700000/);
+    assert.match(rulesText, /q\.imageData\.size\(\) <= 700000/);
     assert.match(rulesText, /data\.coverImageUrl\.size\(\) <= 700000/);
   });
 
@@ -520,17 +546,19 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     assert.equal(crossUserHistory.ok, false);
   });
 
-  it('checks O(1) data URL prefixes before regexes, enforces UTF-8 byte bounds, strict QUESTION timing/progression, and keeps DRAFT and prod rules identical', () => {
+  it('forbids unsupported string slicing in rules, checks safe media MIME/regexes, enforces UTF-8 byte bounds, strict QUESTION timing/progression, and keeps DRAFT and prod rules identical', () => {
     const prodRules = fs.readFileSync('firestore.rules', 'utf8');
     assert.equal(rulesText, prodRules);
 
     for (const text of [rulesText, prodRules]) {
-      // O(1) Data URL prefix slice BEFORE bounded regex match
-      assert.match(text, /url\[0:23\]\.lower\(\) == 'data:image\/jpeg;base64,'/);
-      assert.match(text, /url\[0:22\]\.lower\(\) == 'data:image\/png;base64,'/);
-      assert.match(text, /url\[0:23\]\.lower\(\) == 'data:image\/webp;base64,'/);
-      assert.match(text, /url\[0:2\] != '\/\/'/);
-      assert.doesNotMatch(text, /==\s*'data:image\/svg\+xml/);
+      // Firestore rules.String does NOT support range slicing ([0:N]); prevent regression
+      assert.doesNotMatch(text, /\[\s*\d+\s*:\s*\d+\s*\]/);
+      // Anchored RE2 media URL checks + O(1) MIME allowlist for split Base64 fields
+      assert.match(text, /function isValidImageMime\(mime\)/);
+      assert.match(text, /'image\/webp'/);
+      assert.match(text, /url\.matches\('\^\(\?i:data:image\/\(png\|jpg\|jpeg\|gif\|webp\);base64,\)\.\*'\)/);
+      assert.match(text, /url\.matches\('\^\/\(\[\^\/\]\.\*\)\?\$'\)/);
+      assert.doesNotMatch(text, /svg\+xml/);
       // UTF-8 byte bounds + timing + progression guards
       assert.match(text, /function isBoundedText\(val, minChars, maxChars, maxUtf8Bytes\)/);
       assert.match(text, /val\.toUtf8\(\)\.size\(\) <= maxUtf8Bytes/);

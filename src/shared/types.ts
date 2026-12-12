@@ -115,6 +115,8 @@ export interface PublicQuestionView {
   options: [string, string, string, string];
   timeLimitSec: number;
   imageUrl?: string;
+  imageMime?: string;
+  imageData?: string;
   videoUrl?: string;
   correctIndex?: AnswerIndex;
 }
