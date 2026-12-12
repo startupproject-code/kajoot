@@ -229,10 +229,8 @@ service cloud.firestore {
     // Light state check used on UPDATE only: immutable fields (code, hostUid, createdAt, maxPlayers) are
     // enforced by equality with the existing doc, and key sets by each clause's hasOnly, so they are not re-validated here.
     function isValidRoomState(data) {
-        return isBoundedText(data.quizTitle, 1, 120, 480)
-        && isValidPhase(data.phase)
+        return isValidPhase(data.phase)
         && data.currentQuestionIndex is int && data.currentQuestionIndex >= -1 && data.currentQuestionIndex <= 100
-        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
         && data.currentQuestionIndex < data.totalQuestions
         && (data.currentQuestion == null || isValidPublicQuestion(data.currentQuestion, data.phase))
         && (data.questionStartedAt == null || data.questionStartedAt is number)
@@ -260,11 +258,14 @@ service cloud.firestore {
           && data.leaderboard[0].keys().hasAll(['id', 'name', 'avatarId', 'score', 'rank'])
           && isBoundedText(data.leaderboard[0].name, 1, 24, 96)
           && data.leaderboard[0].score is int && data.leaderboard[0].score >= 0
-        ))
-        && (!('mode' in data) || (data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']))
+        ));
+    }
+ 
+    // Team/mode fields change only in the LOBBY clauses of canUpdateRoom, so they are validated there (not on every update).
+    function isValidRoomTeamFields(data) {
+      return (!('mode' in data) || (data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']))
         && (!('teamScoringMethod' in data) || isValidTeamScoringMethod(data.teamScoringMethod))
-        && (!('teamNames' in data) || isValidTeamNames(data.teamNames))
-        && (!('nextRoomCode' in data) || isValidRoomCode(data.nextRoomCode));
+        && (!('teamNames' in data) || isValidTeamNames(data.teamNames));
     }
  
     function isValidRoomHostData(data, roomCode) {
@@ -446,11 +447,11 @@ service cloud.firestore {
           && (
             (ex.phase != 'ENDED' && (
               (inc.phase == ex.phase && inc.diff(ex).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
-              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
-              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
-              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['mode', 'teamScoringMethod', 'teamNames', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
-              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['teamScoringMethod', 'teamNames', 'updatedAt'])) ||
-              (inc.phase == 'QUESTION' && ex.phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && inc.currentQuestionIndex == ex.currentQuestionIndex + 1 && inc.diff(ex).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt', 'mode', 'teamScoringMethod', 'teamNames'])) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt']) && isBoundedText(inc.quizTitle, 1, 120, 480) && inc.totalQuestions is int && inc.totalQuestions >= 1 && inc.totalQuestions <= 100) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt']) && isValidRoomTeamFields(inc)) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['mode', 'teamScoringMethod', 'teamNames', 'totalPlayers', 'leaderboard', 'updatedAt']) && isValidRoomTeamFields(inc)) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['teamScoringMethod', 'teamNames', 'updatedAt']) && isValidRoomTeamFields(inc)) ||
+              (inc.phase == 'QUESTION' && ex.phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && inc.currentQuestionIndex == ex.currentQuestionIndex + 1 && inc.diff(ex).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
               (inc.phase == 'REVEAL' && ex.phase == 'QUESTION' && inc.diff(ex).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
               ((inc.phase == 'LEADERBOARD' || inc.phase == 'SHOWCASE' || inc.phase == 'ENDED') && inc.diff(ex).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
             )) ||
