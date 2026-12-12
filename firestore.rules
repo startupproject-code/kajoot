@@ -159,8 +159,6 @@ service cloud.firestore {
             && !('imageUrl' in q)
             && isValidImageMime(q.imageMime)
             && q.imageData is string
-            && q.imageData.size() >= 4
-            && q.imageData.size() <= 700000
           )
         )
         && (!('videoUrl' in q) || (q.videoUrl is string && q.videoUrl.size() <= 2048 && isSafeMediaUrl(q.videoUrl, false)))
@@ -190,7 +188,7 @@ service cloud.firestore {
         && data.currentQuestionIndex is int && data.currentQuestionIndex >= -1 && data.currentQuestionIndex <= 100
         && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
         && data.currentQuestionIndex < data.totalQuestions
-        && (data.currentQuestion == null || data.currentQuestion is map) // TEST2: question validation bypassed
+        && (data.currentQuestion == null || isValidPublicQuestion(data.currentQuestion, data.phase))
         && (data.questionStartedAt == null || data.questionStartedAt is number)
         && (data.questionEndsAt == null || data.questionEndsAt is number)
         && (data.phase != 'LOBBY' || (data.currentQuestionIndex == -1 && data.currentQuestion == null))
