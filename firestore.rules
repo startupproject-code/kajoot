@@ -415,7 +415,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow update: if isVerifiedUser()
-  && existing().hostUid == request.auth.uid;
+        && isValidRoomCode(roomCode)
+        && existing().hostUid == request.auth.uid
+        && isValidRoom(incoming(), roomCode)
+        && incoming().updatedAt == request.time;
 
       allow delete: if isVerifiedUser()
         && isValidRoomCode(roomCode)
