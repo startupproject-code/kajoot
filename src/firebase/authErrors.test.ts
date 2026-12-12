@@ -31,6 +31,13 @@ describe('mapGoogleAuthError', () => {
     assert.equal(res.shouldLog, true);
   });
 
+  it('maps auth/unauthorized-domain with clear Firebase Console Authorized domains instruction', () => {
+    const res = mapGoogleAuthError({ code: 'auth/unauthorized-domain' });
+    assert.equal(res.code, 'auth/unauthorized-domain');
+    assert.equal(res.shouldLog, true);
+    assert.ok(res.message?.includes('Authorized domains'));
+  });
+
   it('maps auth/popup-blocked and unknown errors cleanly while marking shouldLog true', () => {
     const blocked = mapGoogleAuthError({ code: 'auth/popup-blocked' });
     assert.equal(blocked.shouldLog, true);

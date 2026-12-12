@@ -80,6 +80,10 @@ export interface HostStartDiagnostic {
   imagePrefix: string;
   mediaTransport: 'split' | 'url' | 'none';
   hasVideoUrl: boolean;
+  videoUrlLen: number;
+  questionIdLen: number;
+  questionTextBytes: number;
+  optionMaxBytes: number;
   timeLimitSec: number;
   now: number;
   questionEndsAt: number;
@@ -1164,6 +1168,8 @@ export async function hostStartOrAdvanceQuestion(params: {
 
   const resolvedImageUrl = resolvePublicQuestionImageUrl(publicQuestion);
   const imgPrefixMatch = resolvedImageUrl?.match(/^(data:[^;,]+;base64|https?:|blob:|\/)/i);
+  const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+  const utf8Len = (s: string) => (encoder ? encoder.encode(s).length : s.length * 3);
   lastHostStartDiagnostic = {
     code,
     projectId: firebaseRuntimeConfig.projectId,
@@ -1176,6 +1182,10 @@ export async function hostStartOrAdvanceQuestion(params: {
     imagePrefix: imgPrefixMatch ? imgPrefixMatch[1].toLowerCase() : resolvedImageUrl ? 'other' : 'none',
     mediaTransport: publicQuestion.imageData ? 'split' : publicQuestion.imageUrl ? 'url' : 'none',
     hasVideoUrl: Boolean(publicQuestion.videoUrl),
+    videoUrlLen: publicQuestion.videoUrl?.length ?? 0,
+    questionIdLen: publicQuestion.id.length,
+    questionTextBytes: utf8Len(publicQuestion.text),
+    optionMaxBytes: Math.max(...publicQuestion.options.map((opt) => utf8Len(opt))),
     timeLimitSec: publicQuestion.timeLimitSec,
     now,
     questionEndsAt,

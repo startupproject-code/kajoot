@@ -104,6 +104,7 @@ import {
   FLOATING_REACTION_TTL_MS,
 } from '../utils/lobbyTools';
 import {
+  compactQuizImagesForRoom,
   compressImageFileToDataUrl,
   estimateQuizPayloadBytes,
   MAX_FIRESTORE_QUIZ_BYTES,
@@ -237,7 +238,7 @@ function formatHostRoomErrorMessage(error: unknown): string {
   const diag = getLastHostStartDiagnostic();
   const diagSummary =
     diag && path.startsWith('rooms/')
-      ? ` [โปรเจกต์=${diag.projectId}(${diag.databaseId}), ข้อ ${diag.questionIndex + 1}/${diag.quizQuestionsCount}, ผู้เล่น=${diag.totalPlayers}, สื่อ=${diag.hasImageUrl ? `${diag.imageUrlLen}B(${diag.imagePrefix}/${diag.mediaTransport})` : '0'}, เวลา=${diag.timeLimitSec}s, ขั้น=${diag.step}]`
+      ? ` [โปรเจกต์=${diag.projectId}(${diag.databaseId}), ข้อ ${diag.questionIndex + 1}/${diag.quizQuestionsCount}, ผู้เล่น=${diag.totalPlayers}, สื่อ=${diag.hasImageUrl ? `${diag.imageUrlLen}B(${diag.imagePrefix}/${diag.mediaTransport})` : '0'}, วิดีโอ=${diag.hasVideoUrl ? diag.videoUrlLen : 0}, id=${diag.questionIdLen}/txt=${diag.questionTextBytes}B/opt=${diag.optionMaxBytes}B, เวลา=${diag.timeLimitSec}s, ขั้น=${diag.step}]`
       : '';
 
   if (
@@ -1125,9 +1126,10 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         return;
       }
 
+      const { quiz: compactedQuiz } = await compactQuizImagesForRoom(quizToLaunch);
       const { code, quiz: cleanQuiz, carriedPlayers } = await createFirebaseRoom(
         authedUser.uid,
-        quizToLaunch,
+        compactedQuiz,
         modeToLaunch,
         {
           ...carryOver,
@@ -1186,9 +1188,10 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     setChangingLobbyQuiz(true);
     lastHostBatchWriteAtRef.current = Date.now();
     try {
+      const { quiz: compactedTarget } = await compactQuizImagesForRoom(targetQuiz);
       const updatedQuiz = await hostUpdateLobbyQuiz({
         code: activeRoomCode,
-        quiz: targetQuiz,
+        quiz: compactedTarget,
       });
       setActiveLiveQuiz(updatedQuiz);
       setActiveQuizId(updatedQuiz.id);
@@ -1383,13 +1386,20 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     lastHostBatchWriteAtRef.current = Date.now();
 
     try {
-      let syncedQuiz = activeLiveQuiz;
-      if (roomDoc && roomDoc.totalQuestions !== activeLiveQuiz.questions.length) {
+      const { quiz: compactedQuiz, changed: imagesCompacted } =
+        await compactQuizImagesForRoom(activeLiveQuiz);
+      let syncedQuiz = compactedQuiz;
+      if (
+        imagesCompacted ||
+        (roomDoc && roomDoc.totalQuestions !== compactedQuiz.questions.length)
+      ) {
         syncedQuiz = await hostUpdateLobbyQuiz({
           code: activeRoomCode,
-          quiz: activeLiveQuiz,
+          quiz: compactedQuiz,
         });
         setActiveLiveQuiz(syncedQuiz);
+      } else if (compactedQuiz !== activeLiveQuiz) {
+        setActiveLiveQuiz(compactedQuiz);
       }
 
       let readyPlayers = playersDocs;

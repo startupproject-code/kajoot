@@ -1,6 +1,6 @@
 import { QuizSet } from '../shared/types';
 
-export const MAX_IMAGE_DATA_URL_CHARS = 500_000;
+export const MAX_IMAGE_DATA_URL_CHARS = 48_000;
 export const MAX_FIRESTORE_QUIZ_BYTES = 950_000;
 export const MAX_INLINE_VIDEO_BYTES = 450 * 1024;
 
@@ -52,48 +52,16 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
-export async function compressImageFileToDataUrl(
-  file: File,
-  maxChars = MAX_IMAGE_DATA_URL_CHARS
-): Promise<CompressedImageResult> {
-  if (!isImageFile(file)) {
-    throw new Error('กรุณาเลือกไฟล์รูปภาพ (JPG, PNG, WebP หรือ GIF)');
-  }
-
-  // Keep small SVG files intact if they fit safely within the limit
-  if (file.type === 'image/svg+xml' && file.size <= maxChars * 0.7) {
-    const svgDataUrl = await readFileAsDataUrl(file);
-    if (svgDataUrl.length <= maxChars) {
-      return {
-        dataUrl: svgDataUrl,
-        originalBytes: file.size,
-        finalChars: svgDataUrl.length,
-        approxBytes: Math.round(svgDataUrl.length * 0.75),
-        width: 0,
-        height: 0,
-      };
-    }
-  }
-
-  let objectUrl: string | null = null;
-  let img: HTMLImageElement;
-  try {
-    objectUrl = URL.createObjectURL(file);
-    img = await loadImageElement(objectUrl);
-  } catch {
-    const fallbackUrl = await readFileAsDataUrl(file);
-    img = await loadImageElement(fallbackUrl);
-  } finally {
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-    }
-  }
-
+function compressImageElementToDataUrl(
+  img: HTMLImageElement,
+  originalBytes: number,
+  maxChars: number
+): CompressedImageResult {
   const naturalW = img.naturalWidth || img.width || 800;
   const naturalH = img.naturalHeight || img.height || 600;
 
-  const maxDimensions = [1024, 800, 640, 480, 360];
-  const qualities = [0.82, 0.68, 0.54, 0.42, 0.3];
+  const maxDimensions = [800, 640, 480, 360, 280, 220];
+  const qualities = [0.78, 0.64, 0.5, 0.38, 0.28, 0.2];
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
@@ -135,7 +103,7 @@ export async function compressImageFileToDataUrl(
 
       const candidate: CompressedImageResult = {
         dataUrl,
-        originalBytes: file.size,
+        originalBytes,
         finalChars: dataUrl.length,
         approxBytes: Math.round((dataUrl.length * 3) / 4),
         width: targetW,
@@ -156,5 +124,108 @@ export async function compressImageFileToDataUrl(
     return bestCandidate;
   }
 
-  throw new Error('ไฟล์รูปภาพมีขนาดใหญ่เกิน 500KB กรุณาเลือกรูปภาพที่มีขนาดเล็กลง');
+  throw new Error('ไฟล์รูปภาพมีขนาดใหญ่เกินกำหนด กรุณาเลือกรูปภาพที่มีขนาดเล็กลง');
+}
+
+export async function compressImageFileToDataUrl(
+  file: File,
+  maxChars = MAX_IMAGE_DATA_URL_CHARS
+): Promise<CompressedImageResult> {
+  if (!isImageFile(file)) {
+    throw new Error('กรุณาเลือกไฟล์รูปภาพ (JPG, PNG, WebP หรือ GIF)');
+  }
+
+  // Keep small SVG files intact if they fit safely within the limit
+  if (file.type === 'image/svg+xml' && file.size <= maxChars * 0.7) {
+    const svgDataUrl = await readFileAsDataUrl(file);
+    if (svgDataUrl.length <= maxChars) {
+      return {
+        dataUrl: svgDataUrl,
+        originalBytes: file.size,
+        finalChars: svgDataUrl.length,
+        approxBytes: Math.round(svgDataUrl.length * 0.75),
+        width: 0,
+        height: 0,
+      };
+    }
+  }
+
+  let objectUrl: string | null = null;
+  let img: HTMLImageElement;
+  try {
+    objectUrl = URL.createObjectURL(file);
+    img = await loadImageElement(objectUrl);
+  } catch {
+    const fallbackUrl = await readFileAsDataUrl(file);
+    img = await loadImageElement(fallbackUrl);
+  } finally {
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  return compressImageElementToDataUrl(img, file.size, maxChars);
+}
+
+export async function compressImageDataUrlToMaxChars(
+  dataUrl: string,
+  maxChars = MAX_IMAGE_DATA_URL_CHARS
+): Promise<string> {
+  const trimmed = dataUrl.trim();
+  if (!/^data:image\//i.test(trimmed) || trimmed.length <= maxChars) {
+    return trimmed;
+  }
+  if (typeof document === 'undefined') {
+    return trimmed;
+  }
+
+  try {
+    const img = await loadImageElement(trimmed);
+    const compressed = compressImageElementToDataUrl(img, trimmed.length, maxChars);
+    return compressed.dataUrl;
+  } catch {
+    return trimmed;
+  }
+}
+
+export async function compactQuizImagesForRoom(
+  quiz: QuizSet,
+  maxChars = MAX_IMAGE_DATA_URL_CHARS
+): Promise<{ quiz: QuizSet; changed: boolean }> {
+  let changed = false;
+
+  let nextCover = quiz.coverImageUrl;
+  if (nextCover && /^data:image\//i.test(nextCover.trim()) && nextCover.trim().length > maxChars) {
+    const shrunkCover = await compressImageDataUrlToMaxChars(nextCover, maxChars);
+    if (shrunkCover !== nextCover) {
+      nextCover = shrunkCover;
+      changed = true;
+    }
+  }
+
+  const nextQuestions = await Promise.all(
+    quiz.questions.map(async (q) => {
+      if (q.imageUrl && /^data:image\//i.test(q.imageUrl.trim()) && q.imageUrl.trim().length > maxChars) {
+        const shrunk = await compressImageDataUrlToMaxChars(q.imageUrl, maxChars);
+        if (shrunk !== q.imageUrl) {
+          changed = true;
+          return { ...q, imageUrl: shrunk };
+        }
+      }
+      return q;
+    })
+  );
+
+  if (!changed) {
+    return { quiz, changed: false };
+  }
+
+  return {
+    quiz: {
+      ...quiz,
+      ...(nextCover !== undefined ? { coverImageUrl: nextCover } : {}),
+      questions: nextQuestions,
+    },
+    changed: true,
+  };
 }

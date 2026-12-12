@@ -54,13 +54,20 @@ export function mapGoogleAuthError(error: unknown): MappedAuthError {
         message: 'บัญชี Google นี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ',
         shouldLog: true,
       };
-    case 'auth/unauthorized-domain':
+    case 'auth/unauthorized-domain': {
+      const currentHost =
+        typeof globalThis !== 'undefined' &&
+        'location' in globalThis &&
+        typeof (globalThis as { location?: { hostname?: unknown } }).location?.hostname === 'string'
+          ? (globalThis as { location: { hostname: string } }).location.hostname.trim()
+          : '';
+      const hostHint = currentHost ? ` (${currentHost})` : '';
       return {
         code,
-        message:
-          'โดเมนเว็บไซต์นี้ยังไม่ได้รับอนุญาตใน Firebase Auth กรุณาเพิ่มโดเมน (เช่น *.vercel.app) ใน Firebase Console > Authentication > Settings > Authorized domains',
+        message: `โดเมนเว็บไซต์นี้${hostHint} ยังไม่ได้รับอนุญาตใน Firebase Auth กรุณาเพิ่มโดเมนนี้ใน Firebase Console > Authentication > Settings > Authorized domains`,
         shouldLog: true,
       };
+    }
     default:
       return {
         code,
