@@ -237,7 +237,7 @@ function formatHostRoomErrorMessage(error: unknown): string {
   const diag = getLastHostStartDiagnostic();
   const diagSummary =
     diag && path.startsWith('rooms/')
-      ? ` [ข้อ ${diag.questionIndex + 1}/${diag.quizQuestionsCount}, ผู้เล่น=${diag.totalPlayers}, สื่อ=${diag.hasImageUrl ? `${diag.imageUrlLen}B` : '0'}, เวลา=${diag.timeLimitSec}s, ขั้น=${diag.step}]`
+      ? ` [โปรเจกต์=${diag.projectId}(${diag.databaseId}), ข้อ ${diag.questionIndex + 1}/${diag.quizQuestionsCount}, ผู้เล่น=${diag.totalPlayers}, สื่อ=${diag.hasImageUrl ? `${diag.imageUrlLen}B(${diag.imagePrefix})` : '0'}, เวลา=${diag.timeLimitSec}s, ขั้น=${diag.step}]`
       : '';
 
   if (
@@ -251,7 +251,7 @@ function formatHostRoomErrorMessage(error: unknown): string {
       return 'บัญชี Google ของคุณยังไม่ได้ยืนยันอีเมล จึงไม่สามารถแก้ไขข้อมูลห้องแข่งขันได้';
     }
     const targetInfo = path ? ` (${op ? `${op} ` : ''}${path})` : '';
-    return `ไม่มีสิทธิ์เขียนข้อมูลห้องแข่งขันบน Firebase${targetInfo}${diagSummary} — กรุณารีเฟรชหน้าแล้วลองใหม่อีกครั้ง หรือหากใช้งานผ่าน Vercel กรุณา Deploy โค้ดล่าสุดและอัปเดต Firestore Rules`;
+    return `ไม่มีสิทธิ์เขียนข้อมูลห้องแข่งขันบน Firebase${targetInfo}${diagSummary} — กรุณาตรวจสอบและอัปเดต Firestore Rules ใน Firebase Console (Firestore Database > Rules > Publish) ของโปรเจกต์ที่ใช้งานอยู่ให้ตรงกับไฟล์ firestore.rules ล่าสุด แล้วรีเฟรชหน้าใหม่อีกครั้ง`;
   }
 
   if (innerError.includes('the client is offline') || innerError.includes('unavailable')) {

@@ -66,11 +66,14 @@ const PLAYER_BATCH_CHUNK_SIZE = 10;
 
 export interface HostStartDiagnostic {
   code: string;
+  projectId: string;
+  databaseId: string;
   questionIndex: number;
   quizQuestionsCount: number;
   totalPlayers: number;
   hasImageUrl: boolean;
   imageUrlLen: number;
+  imagePrefix: string;
   hasVideoUrl: boolean;
   timeLimitSec: number;
   now: number;
@@ -1118,13 +1121,17 @@ export async function hostStartOrAdvanceQuestion(params: {
   }));
   const ranked = rankPlayers(resetPlayers);
 
+  const imgPrefixMatch = publicQuestion.imageUrl?.match(/^(data:[^;,]+;base64|https?:|blob:|\/)/i);
   lastHostStartDiagnostic = {
     code,
+    projectId: firebaseRuntimeConfig.projectId,
+    databaseId: firebaseRuntimeConfig.databaseId,
     questionIndex,
     quizQuestionsCount: quiz.questions.length,
     totalPlayers: ranked.length,
     hasImageUrl: Boolean(publicQuestion.imageUrl),
     imageUrlLen: publicQuestion.imageUrl?.length ?? 0,
+    imagePrefix: imgPrefixMatch ? imgPrefixMatch[1].toLowerCase() : publicQuestion.imageUrl ? 'other' : 'none',
     hasVideoUrl: Boolean(publicQuestion.videoUrl),
     timeLimitSec: publicQuestion.timeLimitSec,
     now,
