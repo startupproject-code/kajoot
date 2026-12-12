@@ -237,7 +237,7 @@ function formatHostRoomErrorMessage(error: unknown): string {
   const diag = getLastHostStartDiagnostic();
   const diagSummary =
     diag && path.startsWith('rooms/')
-      ? ` [โปรเจกต์=${diag.projectId}(${diag.databaseId}), ข้อ ${diag.questionIndex + 1}/${diag.quizQuestionsCount}, ผู้เล่น=${diag.totalPlayers}, สื่อ=${diag.hasImageUrl ? `${diag.imageUrlLen}B(${diag.imagePrefix})` : '0'}, เวลา=${diag.timeLimitSec}s, ขั้น=${diag.step}]`
+      ? ` [โปรเจกต์=${diag.projectId}(${diag.databaseId}), ข้อ ${diag.questionIndex + 1}/${diag.quizQuestionsCount}, ผู้เล่น=${diag.totalPlayers}, สื่อ=${diag.hasImageUrl ? `${diag.imageUrlLen}B(${diag.imagePrefix}/${diag.mediaTransport})` : '0'}, เวลา=${diag.timeLimitSec}s, ขั้น=${diag.step}]`
       : '';
 
   if (

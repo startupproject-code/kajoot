@@ -556,7 +556,7 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
       // Anchored RE2 media URL checks + O(1) MIME allowlist for split Base64 fields
       assert.match(text, /function isValidImageMime\(mime\)/);
       assert.match(text, /'image\/webp'/);
-      assert.match(text, /url\.matches\('\^\(\?i:data:image\/\(png\|jpg\|jpeg\|gif\|webp\);base64,\)\.\*'\)/);
+      assert.match(text, /url\.matches\('\^data:image\/\(png\|jpg\|jpeg\|gif\|webp\);base64,\.\*'\)/);
       assert.match(text, /url\.matches\('\^\/\(\[\^\/\]\.\*\)\?\$'\)/);
       assert.doesNotMatch(text, /svg\+xml/);
       // UTF-8 byte bounds + timing + progression guards

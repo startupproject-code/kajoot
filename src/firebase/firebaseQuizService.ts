@@ -78,6 +78,7 @@ export interface HostStartDiagnostic {
   hasImageUrl: boolean;
   imageUrlLen: number;
   imagePrefix: string;
+  mediaTransport: 'split' | 'url' | 'none';
   hasVideoUrl: boolean;
   timeLimitSec: number;
   now: number;
@@ -1173,6 +1174,7 @@ export async function hostStartOrAdvanceQuestion(params: {
     hasImageUrl: Boolean(resolvedImageUrl),
     imageUrlLen: resolvedImageUrl?.length ?? 0,
     imagePrefix: imgPrefixMatch ? imgPrefixMatch[1].toLowerCase() : resolvedImageUrl ? 'other' : 'none',
+    mediaTransport: publicQuestion.imageData ? 'split' : publicQuestion.imageUrl ? 'url' : 'none',
     hasVideoUrl: Boolean(publicQuestion.videoUrl),
     timeLimitSec: publicQuestion.timeLimitSec,
     now,

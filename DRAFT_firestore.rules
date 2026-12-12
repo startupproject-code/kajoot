@@ -95,14 +95,14 @@ service cloud.firestore {
 
     function isSafeMediaUrl(url, allowEmpty) {
       // Avoid string range slicing (url[0:N]) which throws CEL evaluation errors in Firestore Rules;
-      // use anchored RE2 regexes instead and support split imageMime/imageData for large Base64 payloads.
+      // use standard anchored RE2 regexes and split imageMime/imageData for large Base64 payloads.
       return url is string && (
         (allowEmpty && url == '') ||
-        (url.size() <= 700000 && url.matches('^(?i:data:image/(png|jpg|jpeg|gif|webp);base64,).*')) ||
-        (url.size() <= 2048 && url.matches('^(?i:data:video/(mp4|ogg|webm|quicktime);base64,).*')) ||
+        (url.size() <= 700000 && url.matches('^data:image/(png|jpg|jpeg|gif|webp);base64,.*')) ||
+        (url.size() <= 2048 && url.matches('^data:video/(mp4|ogg|webm|quicktime);base64,.*')) ||
         (url.size() <= 8192 && (
-          url.matches('^(?i:https?://).*') ||
-          url.matches('^(?i:blob:).*') ||
+          url.matches('^https?://.*') ||
+          url.matches('^blob:.*') ||
           url.matches('^/([^/].*)?$')
         ))
       );
