@@ -31,6 +31,13 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isBoundedText(val, minChars, maxChars, maxUtf8Bytes) {
+      return val is string
+        && val.size() >= minChars
+        && val.size() <= maxChars
+        && val.toUtf8().size() <= maxUtf8Bytes;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -71,13 +78,25 @@ service cloud.firestore {
     }
 
     function isSafeMediaUrl(url, allowEmpty) {
+      // Check O(1) Data URL prefixes BEFORE any regex .matches() so large Base64 payloads
+      // (up to ~700KB) never trigger Firestore RE2 complexity/length limits, while still blocking
+      // data:image/svg+xml, javascript:, and protocol-relative // URLs.
       return url is string && (
         (allowEmpty && url == '') ||
-        url.matches('^https?://.*') ||
-        url.matches('^/.*') ||
-        url.matches('^blob:.*') ||
-        url.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$') ||
-        url.matches('^data:video/(mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=]+$')
+        (url.size() >= 23 && url[0:22].lower() == 'data:image/png;base64,') ||
+        (url.size() >= 23 && url[0:22].lower() == 'data:image/jpg;base64,') ||
+        (url.size() >= 23 && url[0:22].lower() == 'data:image/gif;base64,') ||
+        (url.size() >= 24 && url[0:23].lower() == 'data:image/jpeg;base64,') ||
+        (url.size() >= 24 && url[0:23].lower() == 'data:image/webp;base64,') ||
+        (url.size() >= 23 && url[0:22].lower() == 'data:video/mp4;base64,') ||
+        (url.size() >= 23 && url[0:22].lower() == 'data:video/ogg;base64,') ||
+        (url.size() >= 24 && url[0:23].lower() == 'data:video/webm;base64,') ||
+        (url.size() >= 29 && url[0:28].lower() == 'data:video/quicktime;base64,') ||
+        (url.size() <= 8192 && (
+          url.matches('^https?://.*') ||
+          url.matches('^blob:.*') ||
+          (url.size() >= 1 && url[0:1] == '/' && (url.size() == 1 || url[0:2] != '//'))
+        ))
       );
     }
 
@@ -88,9 +107,9 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == userId && data.uid == request.auth.uid
-        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
-        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 512))
+        && isBoundedText(data.displayName, 1, 80, 320)
+        && isBoundedText(data.email, 3, 160, 320)
+        && (!('photoUrl' in data) || isBoundedText(data.photoUrl, 0, 512, 1024))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -100,8 +119,8 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'ownerUid', 'title', 'description', 'coverImageUrl', 'questions', 'createdAt', 'updatedAt'])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id == quizId
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId && data.ownerUid == request.auth.uid
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
-        && data.description is string && data.description.size() <= 300
+        && isBoundedText(data.title, 1, 120, 480)
+        && isBoundedText(data.description, 0, 300, 1200)
         && (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 700000 && isSafeMediaUrl(data.coverImageUrl, true)))
         && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 100
         && data.questions[0] is map
@@ -114,12 +133,12 @@ service cloud.firestore {
         && q.keys().hasAll(['id', 'text', 'options', 'timeLimitSec'])
         && q.keys().hasOnly(['id', 'text', 'options', 'timeLimitSec', 'imageUrl', 'videoUrl', 'correctIndex'])
         && q.id is string && q.id.size() >= 1 && q.id.size() <= 128
-        && q.text is string && q.text.size() >= 1 && q.text.size() <= 500
+        && isBoundedText(q.text, 1, 500, 2000)
         && q.options is list && q.options.size() == 4
-        && q.options[0] is string && q.options[0].size() >= 1 && q.options[0].size() <= 200
-        && q.options[1] is string && q.options[1].size() >= 1 && q.options[1].size() <= 200
-        && q.options[2] is string && q.options[2].size() >= 1 && q.options[2].size() <= 200
-        && q.options[3] is string && q.options[3].size() >= 1 && q.options[3].size() <= 200
+        && isBoundedText(q.options[0], 1, 200, 800)
+        && isBoundedText(q.options[1], 1, 200, 800)
+        && isBoundedText(q.options[2], 1, 200, 800)
+        && isBoundedText(q.options[3], 1, 200, 800)
         && q.timeLimitSec is number && q.timeLimitSec >= 5 && q.timeLimitSec <= 180
         && (!('imageUrl' in q) || (q.imageUrl is string && q.imageUrl.size() <= 700000 && isSafeMediaUrl(q.imageUrl, false)))
         && (!('videoUrl' in q) || (q.videoUrl is string && q.videoUrl.size() <= 2048 && isSafeMediaUrl(q.videoUrl, false)))
@@ -141,7 +160,7 @@ service cloud.firestore {
         ])
         && data.code is string && data.code.size() == 4 && data.code == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
-        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 120
+        && isBoundedText(data.quizTitle, 1, 120, 480)
         && isValidPhase(data.phase)
         && data.currentQuestionIndex is int && data.currentQuestionIndex >= -1 && data.currentQuestionIndex <= 100
         && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
@@ -155,7 +174,9 @@ service cloud.firestore {
           && data.currentQuestion != null
           && data.questionStartedAt is number
           && data.questionEndsAt is number
+          && data.questionStartedAt > 0
           && data.questionEndsAt > data.questionStartedAt
+          && data.questionEndsAt <= data.questionStartedAt + 180000
         ))
         && data.answeredCount is int && data.answeredCount >= 0 && data.answeredCount <= 100
         && data.totalPlayers is int && data.totalPlayers >= 0 && data.totalPlayers <= 100
@@ -169,7 +190,7 @@ service cloud.firestore {
         && (data.leaderboard.size() == 0 || (
           data.leaderboard[0] is map
           && data.leaderboard[0].keys().hasAll(['id', 'name', 'avatarId', 'score', 'rank'])
-          && data.leaderboard[0].name is string && data.leaderboard[0].name.size() <= 24
+          && isBoundedText(data.leaderboard[0].name, 1, 24, 96)
           && data.leaderboard[0].score is int && data.leaderboard[0].score >= 0
         ))
         && data.createdAt is timestamp
@@ -206,7 +227,7 @@ service cloud.firestore {
         && data.uid is string && data.uid.size() >= 12 && data.uid.size() <= 128 && data.uid == playerId
         && data.roomCode is string && data.roomCode.size() == 4 && data.roomCode == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && isBoundedText(data.name, 1, 24, 96)
         && isValidAvatar(data.avatarId)
         && (!('poseId' in data) || isValidPoseId(data.poseId))
         && data.score is int && data.score >= 0
@@ -244,7 +265,7 @@ service cloud.firestore {
         && data.roomCode is string && data.roomCode.size() == 4 && data.roomCode == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
         && data.playerUid is string && data.playerUid.size() >= 12 && data.playerUid.size() <= 128 && data.playerUid == reactionId
-        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 24
+        && isBoundedText(data.playerName, 1, 24, 96)
         && isValidReactionEmoji(data.emoji)
         && data.seq is int && data.seq >= 1 && data.seq <= 1000000
         && data.updatedAt is timestamp;
@@ -265,14 +286,14 @@ service cloud.firestore {
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId && data.ownerUid == request.auth.uid
         && isValidRoomCode(data.roomCode)
         && isValidId(data.quizId)
-        && data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 120
+        && isBoundedText(data.quizTitle, 1, 120, 480)
         && data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']
         && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
         && data.totalPlayers is int && data.totalPlayers >= 0 && data.totalPlayers <= 100
         && (data.winningTeam == null || (data.winningTeam is string && data.winningTeam in ['red', 'blue', 'tie']))
         && data.redScore is int && data.redScore >= 0
         && data.blueScore is int && data.blueScore >= 0
-        && data.topWinnerName is string && data.topWinnerName.size() <= 24
+        && isBoundedText(data.topWinnerName, 0, 24, 96)
         && data.topWinnerScore is int && data.topWinnerScore >= 0
         && data.players is list && data.players.size() <= 100
         && data.endedAtMs is number && data.endedAtMs >= 0
@@ -345,7 +366,9 @@ service cloud.firestore {
     // /rooms/{roomCode} — Live Quiz Room (Zero PII, Guest QR Join Allowed)
     // =========================================================================
     match /rooms/{roomCode} {
+      // Guest players who scanned the QR code (knowing the 4-digit roomCode) can read room state
       allow get: if isValidRoomCode(roomCode);
+      // Only authenticated hosts can list their own rooms
       allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
 
       allow create: if isVerifiedUser()
@@ -374,7 +397,7 @@ service cloud.firestore {
             (incoming().phase == existing().phase && incoming().diff(existing()).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
-            (incoming().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+            (incoming().phase == 'QUESTION' && existing().phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && incoming().currentQuestionIndex == existing().currentQuestionIndex + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
           )) ||
@@ -399,7 +422,9 @@ service cloud.firestore {
           && isValidRoomCode(roomCode)
           && isValidId(docId)
           && existing().hostUid == request.auth.uid;
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && resource.data.hostUid == request.auth.uid;
         allow create: if isVerifiedUser()
           && isValidRoomCode(roomCode)
           && isValidId(docId)
@@ -427,7 +452,9 @@ service cloud.firestore {
       // /rooms/{roomCode}/players/{playerId} — Guest QR Players (Up to 100, Zero PII)
       match /players/{playerId} {
         allow get: if isValidRoomCode(roomCode) && isValidId(playerId);
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && resource.data.hostUid == request.auth.uid;
 
         allow create: if isValidRoomCode(roomCode)
           && isValidId(playerId)
@@ -471,8 +498,9 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['team', 'updatedAt'])) ||
             // Tier 2: Guest player updates own display profile & connection status
             (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarId', 'poseId', 'connected', 'updatedAt'])) ||
-            // Tier 2b: Guest player updates own team only during LOBBY
+            // Tier 2b: Guest player updates own team only during Team Battle LOBBY
             (get(/databases/$(database)/documents/rooms/$(roomCode)).data.phase == 'LOBBY'
+              && get(/databases/$(database)/documents/rooms/$(roomCode)).data.mode == 'team'
               && incoming().diff(existing()).affectedKeys().hasOnly(['team', 'updatedAt']))
           );
 
@@ -485,7 +513,9 @@ service cloud.firestore {
       // /rooms/{roomCode}/answers/{answerId} — Immutable Guest Answer Submissions
       match /answers/{answerId} {
         allow get: if isValidRoomCode(roomCode) && isValidAnswerId(answerId);
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && resource.data.hostUid == request.auth.uid;
 
         allow create: if isValidRoomCode(roomCode)
           && isValidAnswerId(answerId)
@@ -507,7 +537,9 @@ service cloud.firestore {
       // /rooms/{roomCode}/reactions/{reactionId} — Bounded Live Emoji Reactions
       match /reactions/{reactionId} {
         allow get: if isValidRoomCode(roomCode) && isValidId(reactionId);
-        allow list: if isVerifiedUser() && resource.data.hostUid == request.auth.uid;
+        allow list: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && resource.data.hostUid == request.auth.uid;
 
         allow create: if isValidRoomCode(roomCode)
           && isValidId(reactionId)

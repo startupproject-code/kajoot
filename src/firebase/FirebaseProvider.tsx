@@ -8,6 +8,7 @@ import {
   readLastActivityMs,
   writeLastActivityMs,
 } from '../utils/sessionTimeout';
+import { clampCleanText } from '../shared/firebaseValidation';
 import { mapGoogleAuthError } from './authErrors';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebaseClient';
 
@@ -31,9 +32,11 @@ async function syncUserProfile(user: User): Promise<void> {
   if (!user.emailVerified || !user.email) return;
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
-  const displayName = (user.displayName || user.email.split('@')[0] || 'ผู้เล่น').trim().slice(0, 80);
-  const email = user.email.trim().slice(0, 160);
-  const photoUrl = user.photoURL?.trim().slice(0, 512);
+  const displayName =
+    clampCleanText(user.displayName || user.email.split('@')[0] || 'ผู้เล่น', 80, 320) ||
+    'ผู้เล่น';
+  const email = clampCleanText(user.email, 160, 320);
+  const photoUrl = clampCleanText(user.photoURL ?? '', 512, 1024);
 
   try {
     const snap = await getDoc(userRef);

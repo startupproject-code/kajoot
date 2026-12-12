@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   buildPublicQuestionPayload,
+  clampCleanText,
   sanitizePlayerName,
   sanitizeQuizForFirebase,
   validateRoomAnswerPayload,
@@ -518,5 +519,43 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     );
     assert.equal(crossUserHistory.ok, false);
   });
+
+  it('checks O(1) data URL prefixes before regexes, enforces UTF-8 byte bounds, strict QUESTION timing/progression, and keeps DRAFT and prod rules identical', () => {
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+    assert.equal(rulesText, prodRules);
+
+    for (const text of [rulesText, prodRules]) {
+      // O(1) Data URL prefix slice BEFORE bounded regex match
+      assert.match(text, /url\[0:23\]\.lower\(\) == 'data:image\/jpeg;base64,'/);
+      assert.match(text, /url\[0:22\]\.lower\(\) == 'data:image\/png;base64,'/);
+      assert.match(text, /url\[0:23\]\.lower\(\) == 'data:image\/webp;base64,'/);
+      assert.match(text, /url\[0:2\] != '\/\/'/);
+      assert.doesNotMatch(text, /==\s*'data:image\/svg\+xml/);
+      // UTF-8 byte bounds + timing + progression guards
+      assert.match(text, /function isBoundedText\(val, minChars, maxChars, maxUtf8Bytes\)/);
+      assert.match(text, /val\.toUtf8\(\)\.size\(\) <= maxUtf8Bytes/);
+      assert.match(text, /data\.questionStartedAt > 0/);
+      assert.match(text, /data\.questionEndsAt <= data\.questionStartedAt \+ 180000/);
+      assert.match(
+        text,
+        /existing\(\)\.phase in \['LOBBY', 'REVEAL', 'LEADERBOARD'\] && incoming\(\)\.currentQuestionIndex == existing\(\)\.currentQuestionIndex \+ 1/
+      );
+      assert.match(text, /get\(\/databases\/\$\(database\)\/documents\/rooms\/\$\(roomCode\)\)\.data\.mode == 'team'/);
+    }
+
+    // UTF-8 codepoint & byte clamping for Thai + 4-byte Emoji without surrogate splits
+    const thaiName = sanitizePlayerName('ก'.repeat(30));
+    assert.equal(thaiName.length, 24);
+    assert.equal(Buffer.byteLength(thaiName, 'utf8'), 72);
+
+    const emojiName = sanitizePlayerName('🔥'.repeat(25));
+    assert.equal(Array.from(emojiName).length, 24);
+    assert.equal(Buffer.byteLength(emojiName, 'utf8'), 96);
+
+    const mixedClamp = clampCleanText('กข🔥'.repeat(15), 24, 96);
+    assert.ok(Array.from(mixedClamp).length <= 24);
+    assert.ok(Buffer.byteLength(mixedClamp, 'utf8') <= 96);
+  });
 });
+
 

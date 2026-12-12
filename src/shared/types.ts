@@ -77,6 +77,20 @@ export type RoomMode = 'single' | 'team';
 
 export type TeamId = 'red' | 'blue';
 
+export type TeamScoringMethod = 'total' | 'average';
+
+export interface TeamNames {
+  red: string;
+  blue: string;
+}
+
+export const MAX_TEAM_NAME_LEN = 24;
+
+export const DEFAULT_TEAM_NAMES: TeamNames = {
+  red: 'ทีมแดง',
+  blue: 'ทีมน้ำเงิน',
+};
+
 export interface PlayerPublic {
   id: string;
   name: string;
@@ -109,6 +123,8 @@ export interface RoomPublicState {
   code: string;
   quizTitle: string;
   mode?: RoomMode;
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: TeamNames;
   phase: RoomPhase;
   currentQuestionIndex: number;
   totalQuestions: number;
@@ -158,6 +174,8 @@ export interface MatchHistoryRecord {
   quizId: string;
   quizTitle: string;
   mode: RoomMode;
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: TeamNames;
   totalQuestions: number;
   totalPlayers: number;
   winningTeam: TeamId | 'tie' | null;

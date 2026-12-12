@@ -38,6 +38,7 @@ import {
   getCharacterPoses,
   hasExtraCharacterPoses,
 } from '../shared/characterPoses';
+import { resolveTeamNames, resolveTeamScoringMethod } from '../shared/quizLogic';
 import {
   AnswerIndex,
   AvatarId,
@@ -1141,6 +1142,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const me =
     selfPlayerDoc ??
     roomState.players.find((p) => p.id === guestPlayerId);
+  const roomTeamNames = resolveTeamNames(roomState.teamNames);
+  const roomScoringMethod = resolveTeamScoringMethod(roomState.teamScoringMethod);
   const q = roomState.currentQuestion;
   const isQuestionPhase = roomState.phase === 'QUESTION' && Boolean(q);
 
@@ -1170,7 +1173,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 {me?.name || playerName}
               </span>
               {roomState.mode === 'team' && me?.team && (
-                <TeamBadge team={me.team} compact />
+                <TeamBadge team={me.team} teamNames={roomTeamNames} compact />
               )}
             </div>
             <div className="text-xs text-slate-400 font-mono tabular-nums">
@@ -1263,17 +1266,23 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   </button>
                 </div>
                 {roomState.mode === 'team' && (
-                  <div className="pt-1 flex justify-center">
+                  <div className="pt-1 flex flex-wrap justify-center items-center gap-2">
                     {me?.team ? (
                       <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-1.5 text-sm font-bold text-slate-200">
                         <span>คุณอยู่</span>
-                        <TeamBadge team={me.team} />
+                        <TeamBadge team={me.team} teamNames={roomTeamNames} />
                       </div>
                     ) : (
                       <span className="text-xs font-semibold text-amber-300">
                         กำลังจัดทีม Team Battle...
                       </span>
                     )}
+                    <span
+                      data-testid="player-team-scoring-hint"
+                      className="rounded-lg bg-slate-900/80 border border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-amber-200"
+                    >
+                      กติกา: {roomScoringMethod === 'average' ? 'คะแนนเฉลี่ยต่อคน' : 'คะแนนรวม'}
+                    </span>
                   </div>
                 )}
                 <p className="text-sm text-slate-300">
@@ -1327,15 +1336,15 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                                 : 'bg-slate-900/90 border-slate-700 text-slate-300 hover:border-sky-500/60 hover:text-sky-200'
                           }`}
                         >
-                          <span className="inline-flex items-center gap-2">
+                          <span className="inline-flex items-center gap-2 min-w-0">
                             <span
                               className={`w-2.5 h-2.5 rounded-sm shrink-0 ${
                                 isRed ? 'bg-rose-400' : 'bg-sky-400'
                               }`}
                             />
-                            <span>{isRed ? 'ทีมแดง' : 'ทีมน้ำเงิน'}</span>
+                            <span className="truncate">{roomTeamNames[teamOption]}</span>
                           </span>
-                          <span className="font-mono tabular-nums text-xs opacity-85">
+                          <span className="font-mono tabular-nums text-xs opacity-85 shrink-0">
                             {count} คน
                           </span>
                         </button>
@@ -1588,7 +1597,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             {me && (
               <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-center gap-4 sm:gap-6 text-sm text-slate-200">
                 {roomState.mode === 'team' && me.team && (
-                  <TeamBadge team={me.team} />
+                  <TeamBadge team={me.team} teamNames={roomTeamNames} />
                 )}
                 <div>
                   อันดับปัจจุบัน:{' '}
@@ -1642,6 +1651,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             <TeamBattleBoard
               players={roomState.players}
               myTeam={me?.team ?? null}
+              scoringMethod={roomScoringMethod}
+              teamNames={roomTeamNames}
               compact={true}
             />
           )}
@@ -1650,6 +1661,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             players={roomState.players}
             totalQuestions={roomState.currentQuestionIndex + 1}
             mode={roomState.mode}
+            teamNames={roomTeamNames}
             highlightPlayerId={guestPlayerId}
             darkSurface={true}
           />
@@ -1681,7 +1693,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   className="ring-4 ring-amber-400/70 shadow-lg"
                 />
                 {roomState.mode === 'team' && me.team && (
-                  <TeamBadge team={me.team} />
+                  <TeamBadge team={me.team} teamNames={roomTeamNames} />
                 )}
               </div>
             )}
@@ -1734,7 +1746,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   <div className="text-xs font-bold text-indigo-300">สรุปผลงานของคุณ</div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-xl font-extrabold text-white">{me.name}</h2>
-                    {roomState.mode === 'team' && me.team && <TeamBadge team={me.team} />}
+                    {roomState.mode === 'team' && me.team && (
+                      <TeamBadge team={me.team} teamNames={roomTeamNames} />
+                    )}
                   </div>
                   <div className="text-sm text-slate-300">
                     ตอบถูก {me.correctCount}/{roomState.totalQuestions} ข้อ · ต่อเนื่องสูงสุด {me.bestStreak} ข้อ
@@ -1766,6 +1780,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               showWinner={true}
               showMvp={true}
               myTeam={me?.team ?? null}
+              scoringMethod={roomScoringMethod}
+              teamNames={roomTeamNames}
             />
           )}
 
@@ -1773,6 +1789,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             players={roomState.players}
             totalQuestions={roomState.totalQuestions}
             mode={roomState.mode}
+            teamNames={roomTeamNames}
             highlightPlayerId={guestPlayerId}
             isFinal={true}
             fireworksBurstKey={1}

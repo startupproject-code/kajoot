@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Sparkles } from 'lucide-react';
 import { resolvePlayerPoseImage } from '../shared/characterPoses';
-import { PlayerPublic, RoomMode } from '../shared/types';
+import { PlayerPublic, RoomMode, TeamNames } from '../shared/types';
 import {
   DEFAULT_WIDE_VISIBLE_CAPACITY,
   LOBBY_CAROUSEL_INTERVAL_MS,
@@ -19,6 +19,7 @@ interface LobbyPoseStageProps {
   players: PlayerPublic[];
   roomCode: string;
   mode?: RoomMode;
+  teamNames?: Partial<TeamNames> | null;
   layout?: 'side' | 'wide';
 }
 
@@ -28,12 +29,14 @@ interface PoseCardProps {
   player: PlayerPublic;
   sizeClass?: string;
   mode?: RoomMode;
+  teamNames?: Partial<TeamNames> | null;
 }
 
 const PoseCard: React.FC<PoseCardProps> = React.memo(({
   player,
   sizeClass = 'w-[150px]',
   mode = 'single',
+  teamNames,
 }) => {
   const poseMeta = resolvePlayerPoseImage(player.avatarId, player.poseId);
   const [imgFailed, setImgFailed] = useState(false);
@@ -71,7 +74,7 @@ const PoseCard: React.FC<PoseCardProps> = React.memo(({
         </div>
         {mode === 'team' && player.team && (
           <div className="mt-0.5 flex justify-center">
-            <TeamBadge team={player.team} compact />
+            <TeamBadge team={player.team} teamNames={teamNames} compact />
           </div>
         )}
       </div>
@@ -85,6 +88,7 @@ interface SlidingCarouselRowProps {
   tick: number;
   testId: string;
   mode?: RoomMode;
+  teamNames?: Partial<TeamNames> | null;
   maxVisible?: number;
 }
 
@@ -94,6 +98,7 @@ const SlidingCarouselRow: React.FC<SlidingCarouselRowProps> = ({
   tick,
   testId,
   mode = 'single',
+  teamNames,
   maxVisible = MAX_LOBBY_CARDS_PER_ROW,
 }) => {
   const [shiftPx, setShiftPx] = useState(0);
@@ -179,7 +184,13 @@ const SlidingCarouselRow: React.FC<SlidingCarouselRowProps> = ({
         }}
       >
         {visiblePlayers.map((p) => (
-          <PoseCard key={p.id} player={p} sizeClass="w-[150px]" mode={mode} />
+          <PoseCard
+            key={p.id}
+            player={p}
+            sizeClass="w-[150px]"
+            mode={mode}
+            teamNames={teamNames}
+          />
         ))}
       </div>
     </div>
@@ -190,6 +201,7 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
   players,
   roomCode,
   mode = 'single',
+  teamNames,
   layout = 'side',
 }) => {
   const isWide = layout === 'wide';
@@ -296,7 +308,13 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
             className="flex-1 flex items-center justify-start gap-3 py-1 overflow-hidden"
           >
             {widePartitioned.players.map((p) => (
-              <PoseCard key={p.id} player={p} sizeClass="w-[150px]" mode={mode} />
+              <PoseCard
+                key={p.id}
+                player={p}
+                sizeClass="w-[150px]"
+                mode={mode}
+                teamNames={teamNames}
+              />
             ))}
           </div>
         )}
@@ -312,6 +330,7 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
               tick={tick}
               testId="lobby-pose-wide-carousel"
               mode={mode}
+              teamNames={teamNames}
               maxVisible={wideCarouselMaxVisible}
             />
           </div>
@@ -323,7 +342,13 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
             className="flex-1 flex flex-wrap items-center justify-center gap-4 py-4"
           >
             {partitioned.topRow.map((p) => (
-              <PoseCard key={p.id} player={p} sizeClass="w-[168px] sm:w-[184px]" mode={mode} />
+              <PoseCard
+                key={p.id}
+                player={p}
+                sizeClass="w-[168px] sm:w-[184px]"
+                mode={mode}
+                teamNames={teamNames}
+              />
             ))}
           </div>
         )}
@@ -334,7 +359,13 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
             className="flex-1 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5 content-start max-h-[470px] overflow-y-auto pr-1 py-1"
           >
             {partitioned.topRow.map((p) => (
-              <PoseCard key={p.id} player={p} sizeClass="w-full" mode={mode} />
+              <PoseCard
+                key={p.id}
+                player={p}
+                sizeClass="w-full"
+                mode={mode}
+                teamNames={teamNames}
+              />
             ))}
           </div>
         )}
@@ -358,6 +389,7 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
                 tick={tick}
                 testId="lobby-pose-row-top"
                 mode={mode}
+                teamNames={teamNames}
               />
             </div>
 
@@ -375,6 +407,7 @@ export const LobbyPoseStage: React.FC<LobbyPoseStageProps> = ({
                 tick={tick}
                 testId="lobby-pose-row-bottom"
                 mode={mode}
+                teamNames={teamNames}
               />
             </div>
           </div>

@@ -49,6 +49,7 @@ import {
   FirestoreAnswerDoc,
   FirestorePlayerDoc,
   FirestoreRoomDoc,
+  getLastHostStartDiagnostic,
   getSyncedServerNowMs,
   hostAssignMissingTeamsInLobby,
   hostKickFirebasePlayer,
@@ -199,6 +200,59 @@ function downloadTextFile(filename: string, content: string, mime = 'text/csv;ch
   URL.revokeObjectURL(url);
 }
 
+function formatHostRoomErrorMessage(error: unknown): string {
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  let innerError = rawMessage;
+  let op = '';
+  let path = '';
+  let hasUserId = true;
+  let emailVerified = true;
+
+  try {
+    const parsed = JSON.parse(rawMessage) as {
+      error?: string;
+      operationType?: string;
+      path?: string | null;
+      authInfo?: { userId?: string | null; emailVerified?: boolean | null };
+    };
+    if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string') {
+      innerError = parsed.error;
+      op = parsed.operationType ? String(parsed.operationType) : '';
+      path = parsed.path ? String(parsed.path) : '';
+      hasUserId = Boolean(parsed.authInfo?.userId);
+      emailVerified = parsed.authInfo?.emailVerified !== false;
+    }
+  } catch {
+    // Plain error string
+  }
+
+  const diag = getLastHostStartDiagnostic();
+  const diagSummary =
+    diag && path.startsWith('rooms/')
+      ? ` [ข้อ ${diag.questionIndex + 1}/${diag.quizQuestionsCount}, ผู้เล่น=${diag.totalPlayers}, สื่อ=${diag.hasImageUrl ? `${diag.imageUrlLen}B` : '0'}, เวลา=${diag.timeLimitSec}s, ขั้น=${diag.step}]`
+      : '';
+
+  if (
+    innerError.includes('Missing or insufficient permissions') ||
+    innerError.includes('permission-denied')
+  ) {
+    if (!hasUserId) {
+      return 'เซสชันการเข้าสู่ระบบหมดอายุ กรุณาเข้าสู่ระบบด้วยบัญชี Google ใหม่อีกครั้ง';
+    }
+    if (!emailVerified) {
+      return 'บัญชี Google ของคุณยังไม่ได้ยืนยันอีเมล จึงไม่สามารถแก้ไขข้อมูลห้องแข่งขันได้';
+    }
+    const targetInfo = path ? ` (${op ? `${op} ` : ''}${path})` : '';
+    return `ไม่มีสิทธิ์เขียนข้อมูลห้องแข่งขันบน Firebase${targetInfo}${diagSummary} — กรุณารีเฟรชหน้าแล้วลองใหม่อีกครั้ง หรือหากใช้งานผ่าน Vercel กรุณา Deploy โค้ดล่าสุดและอัปเดต Firestore Rules`;
+  }
+
+  if (innerError.includes('the client is offline') || innerError.includes('unavailable')) {
+    return 'ไม่สามารถเชื่อมต่อฐานข้อมูล Firebase ได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง';
+  }
+
+  return innerError || 'เกิดข้อผิดพลาดในการอัปเดตสถานะห้องแข่งขัน';
+}
+
 export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const {
     user,
@@ -244,6 +298,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const [equalizingTeams, setEqualizingTeams] = useState(false);
   const [changingLobbyQuiz, setChangingLobbyQuiz] = useState(false);
   const [switchingLobbyMode, setSwitchingLobbyMode] = useState(false);
+  const [startingGame, setStartingGame] = useState(false);
+  const [transitioningPhase, setTransitioningPhase] = useState(false);
   const [lobbyPlayerSearch, setLobbyPlayerSearch] = useState('');
   const [liveReactions, setLiveReactions] = useState<FloatingReactionBubble[]>([]);
   const [matchHistory, setMatchHistory] = useState<MatchHistoryRecord[]>([]);
@@ -629,7 +685,11 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       roomDoc.phase !== 'LOBBY' ||
       roomDoc.mode !== 'team' ||
       playersDocs.length === 0 ||
-      rebalancingTeamsRef.current
+      rebalancingTeamsRef.current ||
+      startingGame ||
+      switchingLobbyMode ||
+      equalizingTeams ||
+      changingLobbyQuiz
     ) {
       return;
     }
@@ -658,7 +718,17 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       window.clearTimeout(timer);
       rebalancingTeamsRef.current = false;
     };
-  }, [activeRoomCode, roomDoc?.phase, roomDoc?.mode, playersDocs, teamArrangeMode]);
+  }, [
+    activeRoomCode,
+    roomDoc?.phase,
+    roomDoc?.mode,
+    playersDocs,
+    teamArrangeMode,
+    startingGame,
+    switchingLobbyMode,
+    equalizingTeams,
+    changingLobbyQuiz,
+  ]);
 
   // Auto-reveal when countdown reaches 0 OR all active players answered
   useEffect(() => {
@@ -1043,9 +1113,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       setActiveLiveQuiz(cleanQuiz);
       setActiveRoomCode(code);
     } catch (err) {
-      setRoomError(
-        err instanceof Error ? err.message : 'ไม่สามารถสร้างห้องแข่งขันบน Firebase ได้'
-      );
+      setRoomError(formatHostRoomErrorMessage(err));
     } finally {
       setLaunchingRoom(false);
     }
@@ -1086,9 +1154,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       setActiveLiveQuiz(updatedQuiz);
       setActiveQuizId(updatedQuiz.id);
     } catch (err) {
-      setRoomError(
-        err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนชุดคำถามในห้องรอคอยได้'
-      );
+      setRoomError(formatHostRoomErrorMessage(err));
     } finally {
       setChangingLobbyQuiz(false);
     }
@@ -1117,9 +1183,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         players: playersDocs,
       });
     } catch (err) {
-      setRoomError(
-        err instanceof Error ? err.message : 'ไม่สามารถนำผู้เล่นออกจากห้องได้'
-      );
+      setRoomError(formatHostRoomErrorMessage(err));
     } finally {
       setKickingPlayerId((prev) => (prev === playerId ? null : prev));
     }
@@ -1138,9 +1202,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         players: playersDocs,
       });
     } catch (err) {
-      setRoomError(
-        err instanceof Error ? err.message : 'ไม่สามารถย้ายทีมผู้เล่นได้'
-      );
+      setRoomError(formatHostRoomErrorMessage(err));
     } finally {
       setSwappingPlayerId((prev) => (prev === playerId ? null : prev));
     }
@@ -1160,9 +1222,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         players: playersDocs,
       });
     } catch (err) {
-      setRoomError(
-        err instanceof Error ? err.message : 'ไม่สามารถจัดแบ่งทีมให้เท่ากันได้'
-      );
+      setRoomError(formatHostRoomErrorMessage(err));
     } finally {
       setEqualizingTeams(false);
     }
@@ -1194,11 +1254,176 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         setTeamArrangeMode('manual');
       }
     } catch (err) {
-      setRoomError(
-        err instanceof Error ? err.message : 'ไม่สามารถสลับโหมดในห้องรอคอยได้'
-      );
+      setRoomError(formatHostRoomErrorMessage(err));
     } finally {
       setSwitchingLobbyMode(false);
+    }
+  };
+
+  const handleStartGameFromLobby = async () => {
+    if (
+      !activeRoomCode ||
+      !activeLiveQuiz ||
+      !roomState ||
+      startingGame ||
+      changingLobbyQuiz ||
+      switchingLobbyMode
+    ) {
+      return;
+    }
+    if (roomDoc && roomDoc.phase !== 'LOBBY') {
+      return;
+    }
+    if (activeLiveQuiz.questions.length === 0) {
+      setRoomError('ชุดคำถามต้องมีอย่างน้อย 1 ข้อก่อนเริ่มเกม');
+      return;
+    }
+
+    soundFx.unlock();
+    setRoomError(null);
+    setStartingGame(true);
+    lastHostBatchWriteAtRef.current = Date.now();
+
+    try {
+      let syncedQuiz = activeLiveQuiz;
+      if (roomDoc && roomDoc.totalQuestions !== activeLiveQuiz.questions.length) {
+        syncedQuiz = await hostUpdateLobbyQuiz({
+          code: activeRoomCode,
+          quiz: activeLiveQuiz,
+        });
+        setActiveLiveQuiz(syncedQuiz);
+      }
+
+      let readyPlayers = playersDocs;
+      if (roomState.mode === 'team' && playersDocs.length > 0) {
+        if (
+          teamArrangeMode === 'equalization' &&
+          computeTeamRebalanceUpdates(playersDocs).length > 0
+        ) {
+          readyPlayers = await hostRebalanceTeamsInLobby({
+            code: activeRoomCode,
+            players: playersDocs,
+          });
+        } else if (computeMissingTeamAssignments(playersDocs).length > 0) {
+          readyPlayers = await hostAssignMissingTeamsInLobby({
+            code: activeRoomCode,
+            players: playersDocs,
+          });
+        }
+      }
+
+      await hostStartOrAdvanceQuestion({
+        code: activeRoomCode,
+        quiz: syncedQuiz,
+        questionIndex: 0,
+        players: readyPlayers,
+      });
+    } catch (err) {
+      console.error('Failed to start game from lobby:', err);
+      setRoomError(formatHostRoomErrorMessage(err));
+    } finally {
+      setStartingGame(false);
+    }
+  };
+
+  const handleRevealCurrentQuestionClick = async () => {
+    if (!activeRoomCode || !activeLiveQuiz || !roomState || transitioningPhase) return;
+    setRoomError(null);
+    setTransitioningPhase(true);
+    revealingQuestionRef.current = roomState.currentQuestionIndex;
+    lastHostBatchWriteAtRef.current = Date.now();
+    try {
+      await hostRevealCurrentQuestion({
+        code: activeRoomCode,
+        quiz: activeLiveQuiz,
+        questionIndex: roomState.currentQuestionIndex,
+        questionEndsAt: roomState.questionEndsAt,
+        players: playersDocs,
+        answers: answersDocs,
+        targetPhase: 'REVEAL',
+      });
+    } catch (err) {
+      revealingQuestionRef.current = null;
+      setRoomError(formatHostRoomErrorMessage(err));
+    } finally {
+      setTransitioningPhase(false);
+    }
+  };
+
+  const handleEndGameEarlyClick = async () => {
+    if (!activeRoomCode || !activeLiveQuiz || !roomState || transitioningPhase) return;
+    setRoomError(null);
+    setTransitioningPhase(true);
+    lastHostBatchWriteAtRef.current = Date.now();
+    try {
+      if (roomState.phase === 'QUESTION') {
+        await hostRevealCurrentQuestion({
+          code: activeRoomCode,
+          quiz: activeLiveQuiz,
+          questionIndex: roomState.currentQuestionIndex,
+          questionEndsAt: roomState.questionEndsAt,
+          players: playersDocs,
+          answers: answersDocs,
+          targetPhase: 'ENDED',
+        });
+      } else {
+        await hostTransitionPhase({
+          code: activeRoomCode,
+          phase: 'ENDED',
+          quiz: activeLiveQuiz,
+          currentQuestionIndex: roomState.currentQuestionIndex,
+          players: playersDocs,
+        });
+      }
+    } catch (err) {
+      setRoomError(formatHostRoomErrorMessage(err));
+    } finally {
+      setTransitioningPhase(false);
+    }
+  };
+
+  const handleNextAfterRevealClick = async () => {
+    if (!activeRoomCode || !activeLiveQuiz || !roomState || transitioningPhase) return;
+    soundFx.unlock();
+    setRoomError(null);
+    setTransitioningPhase(true);
+    const isFinalQuestion = roomState.currentQuestionIndex >= roomState.totalQuestions - 1;
+    const nextPhase = isFinalQuestion
+      ? playersDocs.length > 0
+        ? 'SHOWCASE'
+        : 'ENDED'
+      : 'LEADERBOARD';
+    try {
+      await hostTransitionPhase({
+        code: activeRoomCode,
+        phase: nextPhase,
+        quiz: activeLiveQuiz,
+        currentQuestionIndex: roomState.currentQuestionIndex,
+        players: playersDocs,
+      });
+    } catch (err) {
+      setRoomError(formatHostRoomErrorMessage(err));
+    } finally {
+      setTransitioningPhase(false);
+    }
+  };
+
+  const handleNextQuestionClick = async () => {
+    if (!activeRoomCode || !activeLiveQuiz || !roomState || transitioningPhase) return;
+    setRoomError(null);
+    setTransitioningPhase(true);
+    lastHostBatchWriteAtRef.current = Date.now();
+    try {
+      await hostStartOrAdvanceQuestion({
+        code: activeRoomCode,
+        quiz: activeLiveQuiz,
+        questionIndex: roomState.currentQuestionIndex + 1,
+        players: playersDocs,
+      });
+    } catch (err) {
+      setRoomError(formatHostRoomErrorMessage(err));
+    } finally {
+      setTransitioningPhase(false);
     }
   };
 
@@ -1405,8 +1630,23 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         </header>
 
         {roomError && (
-          <div className="mx-auto mt-4 max-w-2xl rounded-xl bg-red-950 border border-red-500 px-4 py-3 text-sm text-red-200">
-            {roomError}
+          <div
+            role="alert"
+            data-testid="host-room-error-banner"
+            className="mx-auto mt-4 max-w-3xl rounded-xl bg-red-950 border border-red-500 px-4 py-3 text-sm text-red-100 flex items-start justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <span className="break-words">{roomError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRoomError(null)}
+              aria-label="ปิดข้อความแจ้งเตือน"
+              className="text-rose-300 hover:text-white p-0.5 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
@@ -1620,40 +1860,16 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <button
                   type="button"
                   data-testid="host-start-game"
-                  onClick={() => {
-                    soundFx.unlock();
-                    lastHostBatchWriteAtRef.current = Date.now();
-                    const runStart = async () => {
-                      let readyPlayers = playersDocs;
-                      if (roomState.mode === 'team') {
-                        if (
-                          teamArrangeMode === 'equalization' &&
-                          computeTeamRebalanceUpdates(playersDocs).length > 0
-                        ) {
-                          readyPlayers = await hostRebalanceTeamsInLobby({
-                            code: activeRoomCode,
-                            players: playersDocs,
-                          });
-                        } else if (computeMissingTeamAssignments(playersDocs).length > 0) {
-                          readyPlayers = await hostAssignMissingTeamsInLobby({
-                            code: activeRoomCode,
-                            players: playersDocs,
-                          });
-                        }
-                      }
-                      await hostStartOrAdvanceQuestion({
-                        code: activeRoomCode,
-                        quiz: activeLiveQuiz,
-                        questionIndex: 0,
-                        players: readyPlayers,
-                      });
-                    };
-                    void runStart();
-                  }}
-                  className="min-h-[44px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-indigo-600/25 transition-colors whitespace-nowrap"
+                  disabled={startingGame || changingLobbyQuiz || switchingLobbyMode || launchingRoom}
+                  onClick={() => void handleStartGameFromLobby()}
+                  className="min-h-[44px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-indigo-600/25 transition-colors whitespace-nowrap"
                 >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>เริ่มเกมเลย!</span>
+                  {startingGame ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Play className="w-4 h-4 fill-current" />
+                  )}
+                  <span>{startingGame ? 'กำลังเริ่มเกม...' : 'เริ่มเกมเลย!'}</span>
                 </button>
               </div>
             </section>
@@ -2066,29 +2282,9 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
             <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
               <button
                 type="button"
-                onClick={() => {
-                  if (roomState.phase === 'QUESTION') {
-                    lastHostBatchWriteAtRef.current = Date.now();
-                    void hostRevealCurrentQuestion({
-                      code: activeRoomCode,
-                      quiz: activeLiveQuiz,
-                      questionIndex: roomState.currentQuestionIndex,
-                      questionEndsAt: roomState.questionEndsAt,
-                      players: playersDocs,
-                      answers: answersDocs,
-                      targetPhase: 'ENDED',
-                    });
-                  } else {
-                    void hostTransitionPhase({
-                      code: activeRoomCode,
-                      phase: 'ENDED',
-                      quiz: activeLiveQuiz,
-                      currentQuestionIndex: roomState.currentQuestionIndex,
-                      players: playersDocs,
-                    });
-                  }
-                }}
-                className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-semibold"
+                disabled={transitioningPhase}
+                onClick={() => void handleEndGameEarlyClick()}
+                className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-300 text-sm font-semibold"
               >
                 จบเกมและสรุปผล
               </button>
@@ -2097,20 +2293,9 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <button
                   type="button"
                   data-testid="host-reveal-btn"
-                  onClick={() => {
-                    revealingQuestionRef.current = roomState.currentQuestionIndex;
-                    lastHostBatchWriteAtRef.current = Date.now();
-                    void hostRevealCurrentQuestion({
-                      code: activeRoomCode,
-                      quiz: activeLiveQuiz,
-                      questionIndex: roomState.currentQuestionIndex,
-                      questionEndsAt: roomState.questionEndsAt,
-                      players: playersDocs,
-                      answers: answersDocs,
-                      targetPhase: 'REVEAL',
-                    });
-                  }}
-                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold inline-flex items-center gap-2"
+                  disabled={transitioningPhase}
+                  onClick={() => void handleRevealCurrentQuestionClick()}
+                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2"
                 >
                   <span>เฉลยคำตอบทันที</span>
                   <ArrowRight className="w-4 h-4" />
@@ -2119,24 +2304,9 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <button
                   type="button"
                   data-testid="host-leaderboard-btn"
-                  onClick={() => {
-                    soundFx.unlock();
-                    const isFinalQuestion =
-                      roomState.currentQuestionIndex >= roomState.totalQuestions - 1;
-                    const nextPhase = isFinalQuestion
-                      ? playersDocs.length > 0
-                        ? 'SHOWCASE'
-                        : 'ENDED'
-                      : 'LEADERBOARD';
-                    void hostTransitionPhase({
-                      code: activeRoomCode,
-                      phase: nextPhase,
-                      quiz: activeLiveQuiz,
-                      currentQuestionIndex: roomState.currentQuestionIndex,
-                      players: playersDocs,
-                    });
-                  }}
-                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold inline-flex items-center gap-2"
+                  disabled={transitioningPhase}
+                  onClick={() => void handleNextAfterRevealClick()}
+                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2"
                 >
                   <Trophy className="w-4 h-4" />
                   <span>
@@ -2166,32 +2336,18 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <button
                   type="button"
                   data-testid="host-end-game-btn"
-                  onClick={() =>
-                    void hostTransitionPhase({
-                      code: activeRoomCode,
-                      phase: 'ENDED',
-                      quiz: activeLiveQuiz,
-                      currentQuestionIndex: roomState.currentQuestionIndex,
-                      players: playersDocs,
-                    })
-                  }
-                  className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-sm"
+                  disabled={transitioningPhase}
+                  onClick={() => void handleEndGameEarlyClick()}
+                  className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 font-semibold text-sm"
                 >
                   จบเกมและสรุปผล
                 </button>
                 <button
                   type="button"
                   data-testid="host-next-question-btn"
-                  onClick={() => {
-                    lastHostBatchWriteAtRef.current = Date.now();
-                    void hostStartOrAdvanceQuestion({
-                      code: activeRoomCode,
-                      quiz: activeLiveQuiz,
-                      questionIndex: roomState.currentQuestionIndex + 1,
-                      players: playersDocs,
-                    });
-                  }}
-                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm inline-flex items-center gap-2 shrink-0"
+                  disabled={transitioningPhase}
+                  onClick={() => void handleNextQuestionClick()}
+                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold text-sm inline-flex items-center gap-2 shrink-0"
                 >
                   <span>ข้อถัดไป</span>
                   <ArrowRight className="w-4 h-4" />
@@ -2230,6 +2386,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 quiz: activeLiveQuiz,
                 currentQuestionIndex: roomState.currentQuestionIndex,
                 players: playersDocs,
+              }).catch((err) => {
+                setRoomError(formatHostRoomErrorMessage(err));
               });
             }}
           />

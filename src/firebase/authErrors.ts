@@ -54,6 +54,13 @@ export function mapGoogleAuthError(error: unknown): MappedAuthError {
         message: 'บัญชี Google นี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ',
         shouldLog: true,
       };
+    case 'auth/unauthorized-domain':
+      return {
+        code,
+        message:
+          'โดเมนเว็บไซต์นี้ยังไม่ได้รับอนุญาตใน Firebase Auth กรุณาเพิ่มโดเมน (เช่น *.vercel.app) ใน Firebase Console > Authentication > Settings > Authorized domains',
+        shouldLog: true,
+      };
     default:
       return {
         code,

@@ -28,12 +28,40 @@ export const MAX_POSE_ID_LEN = 32;
 export const MAX_ANSWER_ID_LEN = 140;
 export const MAX_REACTION_SEQ = 1_000_000;
 
+export function clampCleanText(
+  input: unknown,
+  maxCodePoints: number,
+  maxUtf8Bytes = maxCodePoints * 4
+): string {
+  if (typeof input !== 'string') return '';
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+
+  let result = '';
+  let codePoints = 0;
+  let utf8Bytes = 0;
+
+  for (const ch of trimmed) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const byteLen = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (codePoints + 1 > maxCodePoints || utf8Bytes + byteLen > maxUtf8Bytes) {
+      break;
+    }
+    result += ch;
+    codePoints += 1;
+    utf8Bytes += byteLen;
+  }
+
+  return result.trim();
+}
+
 export function isValidFirebaseId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= MAX_FIREBASE_ID_LEN && FIREBASE_ID_PATTERN.test(id);
 }
 
 export function sanitizePlayerName(name: string): string {
-  return name.trim().slice(0, MAX_PLAYER_NAME_LEN);
+  return clampCleanText(name, MAX_PLAYER_NAME_LEN, MAX_PLAYER_NAME_LEN * 4);
 }
 
 export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
@@ -42,17 +70,28 @@ export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
     .map((q, idx) => {
       const cleanId = isValidFirebaseId(q.id) ? q.id : `q_${idx + 1}`;
       const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
-      const imageUrl = rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN ? rawImg : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
-      const videoUrl = sanitizeSafeMediaUrl(q.videoUrl, 'video').slice(0, MAX_MEDIA_URL_LEN);
+      const imageUrl =
+        rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN
+          ? rawImg
+          : rawImg?.startsWith('data:')
+          ? ''
+          : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
+      const rawVideo = sanitizeSafeMediaUrl(q.videoUrl, 'video');
+      const videoUrl =
+        rawVideo && rawVideo.length <= MAX_MEDIA_URL_LEN
+          ? rawVideo
+          : rawVideo?.startsWith('data:')
+          ? ''
+          : rawVideo?.slice(0, MAX_MEDIA_URL_LEN);
 
       return {
         id: cleanId,
-        text: (q.text || '').trim().slice(0, MAX_QUESTION_TEXT_LEN) || `คำถามข้อที่ ${idx + 1}`,
+        text: clampCleanText(q.text, MAX_QUESTION_TEXT_LEN) || `คำถามข้อที่ ${idx + 1}`,
         options: [
-          (q.options?.[0] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก A',
-          (q.options?.[1] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก B',
-          (q.options?.[2] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก C',
-          (q.options?.[3] || '').trim().slice(0, MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
+          clampCleanText(q.options?.[0], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก A',
+          clampCleanText(q.options?.[1], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก B',
+          clampCleanText(q.options?.[2], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก C',
+          clampCleanText(q.options?.[3], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
         ] as [string, string, string, string],
         correctIndex: ([0, 1, 2, 3].includes(q.correctIndex) ? q.correctIndex : 0) as AnswerIndex,
         timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
@@ -65,12 +104,14 @@ export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
   const coverImageUrl =
     rawCover && rawCover.length <= MAX_IMAGE_DATA_URL_LEN
       ? rawCover
+      : rawCover?.startsWith('data:')
+      ? ''
       : rawCover?.slice(0, MAX_IMAGE_DATA_URL_LEN);
 
   return {
     id: isValidFirebaseId(quiz.id) ? quiz.id : `quiz_${Date.now().toString(36)}`,
-    title: (quiz.title || 'เกมตอบคำถามความรู้ทั่วไป').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถามความรู้ทั่วไป',
-    description: (quiz.description || '').trim().slice(0, MAX_QUIZ_DESC_LEN),
+    title: clampCleanText(quiz.title, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถามความรู้ทั่วไป',
+    description: clampCleanText(quiz.description, MAX_QUIZ_DESC_LEN),
     ...(coverImageUrl ? { coverImageUrl } : {}),
     questions: cleanQuestions,
   };
@@ -81,22 +122,37 @@ export function buildPublicQuestionPayload(
   phase: RoomPhase
 ): PublicQuestionView {
   const rawImg = sanitizeSafeMediaUrl(q.imageUrl, 'image');
-  const imageUrl = rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN ? rawImg : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
-  const videoUrl = sanitizeSafeMediaUrl(q.videoUrl, 'video').slice(0, MAX_MEDIA_URL_LEN);
+  const imageUrl =
+    rawImg && rawImg.length <= MAX_IMAGE_DATA_URL_LEN
+      ? rawImg
+      : rawImg?.startsWith('data:')
+      ? ''
+      : rawImg?.slice(0, MAX_IMAGE_DATA_URL_LEN);
+  const rawVideo = sanitizeSafeMediaUrl(q.videoUrl, 'video');
+  const videoUrl =
+    rawVideo && rawVideo.length <= MAX_MEDIA_URL_LEN
+      ? rawVideo
+      : rawVideo?.startsWith('data:')
+      ? ''
+      : rawVideo?.slice(0, MAX_MEDIA_URL_LEN);
+
+  const safeCorrectIndex = ([0, 1, 2, 3].includes(q.correctIndex)
+    ? q.correctIndex
+    : 0) as AnswerIndex;
 
   return {
     id: isValidFirebaseId(q.id) ? q.id : `q_${Date.now().toString(36)}`,
-    text: q.text.trim().slice(0, MAX_QUESTION_TEXT_LEN),
+    text: clampCleanText(q.text, MAX_QUESTION_TEXT_LEN) || 'คำถาม',
     options: [
-      q.options[0].trim().slice(0, MAX_OPTION_TEXT_LEN),
-      q.options[1].trim().slice(0, MAX_OPTION_TEXT_LEN),
-      q.options[2].trim().slice(0, MAX_OPTION_TEXT_LEN),
-      q.options[3].trim().slice(0, MAX_OPTION_TEXT_LEN),
+      clampCleanText(q.options?.[0], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก A',
+      clampCleanText(q.options?.[1], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก B',
+      clampCleanText(q.options?.[2], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก C',
+      clampCleanText(q.options?.[3], MAX_OPTION_TEXT_LEN) || 'ตัวเลือก D',
     ],
-    timeLimitSec: Math.max(5, Math.min(180, Math.round(q.timeLimitSec || 20))),
+    timeLimitSec: Math.max(5, Math.min(180, Math.round(Number(q.timeLimitSec) || 20))),
     ...(imageUrl ? { imageUrl } : {}),
     ...(videoUrl ? { videoUrl } : {}),
-    ...(phase !== 'QUESTION' ? { correctIndex: q.correctIndex } : {}),
+    ...(phase !== 'QUESTION' ? { correctIndex: safeCorrectIndex } : {}),
   };
 }
 
