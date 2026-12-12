@@ -152,6 +152,17 @@ service cloud.firestore {
         && isBoundedText(q.options[3], 1, 200, 800)
         && q.timeLimitSec is number && q.timeLimitSec >= 5 && q.timeLimitSec <= 180
         && (!('imageUrl' in q) || (q.imageUrl is string && q.imageUrl.size() <= 700000 && isSafeMediaUrl(q.imageUrl, false)))
+        && (
+          (!('imageMime' in q) && !('imageData' in q)) ||
+          (
+            ('imageMime' in q) && ('imageData' in q)
+            && !('imageUrl' in q)
+            && isValidImageMime(q.imageMime)
+            && q.imageData is string
+            && q.imageData.size() >= 4
+            && q.imageData.size() <= 700000
+          )
+        )
         && (!('videoUrl' in q) || (q.videoUrl is string && q.videoUrl.size() <= 2048 && isSafeMediaUrl(q.videoUrl, false)))
         && (
           (phase == 'QUESTION' && !('correctIndex' in q)) ||
@@ -382,6 +393,38 @@ service cloud.firestore {
     }
  
     // =========================================================================
+    // Refactored: incoming()/existing() are evaluated once (passed in) to stay within Firestore rules evaluation limits
+    function canUpdateRoom(ex, inc, roomCode) {
+          return isValidRoomCode(roomCode)
+          && isValidRoom(inc, roomCode)
+          && ex.hostUid == request.auth.uid
+          && inc.code == ex.code
+          && inc.hostUid == ex.hostUid
+          && inc.createdAt == ex.createdAt
+          && inc.updatedAt == request.time
+          && (
+            (ex.phase != 'ENDED' && (
+              (inc.phase == ex.phase && inc.diff(ex).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['mode', 'teamScoringMethod', 'teamNames', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
+              (ex.phase == 'LOBBY' && inc.phase == 'LOBBY' && inc.currentQuestionIndex == -1 && inc.currentQuestion == null && inc.diff(ex).affectedKeys().hasOnly(['teamScoringMethod', 'teamNames', 'updatedAt'])) ||
+              (inc.phase == 'QUESTION' && ex.phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && inc.currentQuestionIndex == ex.currentQuestionIndex + 1 && inc.diff(ex).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+              (inc.phase == 'REVEAL' && ex.phase == 'QUESTION' && inc.diff(ex).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
+              ((inc.phase == 'LEADERBOARD' || inc.phase == 'SHOWCASE' || inc.phase == 'ENDED') && inc.diff(ex).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
+            )) ||
+            (ex.phase == 'ENDED'
+              && inc.phase == 'ENDED'
+              && !('nextRoomCode' in ex)
+              && 'nextRoomCode' in inc
+              && isValidRoomCode(inc.nextRoomCode)
+              && inc.nextRoomCode != roomCode
+              && exists(/databases/$(database)/documents/rooms/$(inc.nextRoomCode))
+              && get(/databases/$(database)/documents/rooms/$(inc.nextRoomCode)).data.hostUid == request.auth.uid
+              && inc.diff(ex).affectedKeys().hasOnly(['nextRoomCode', 'updatedAt']))
+          );
+    }
+ 
     // /rooms/{roomCode} — Live Quiz Room (Zero PII, Guest QR Join Allowed)
     // =========================================================================
     match /rooms/{roomCode} {
@@ -404,34 +447,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
  
       allow update: if isVerifiedUser()
-        && isValidRoomCode(roomCode)
-        && isValidRoom(incoming(), roomCode)
-        && existing().hostUid == request.auth.uid
-        && incoming().code == existing().code
-        && incoming().hostUid == existing().hostUid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          (existing().phase != 'ENDED' && (
-            (incoming().phase == existing().phase && incoming().diff(existing()).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
-            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
-            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
-            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'teamScoringMethod', 'teamNames', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
-            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['teamScoringMethod', 'teamNames', 'updatedAt'])) ||
-            (incoming().phase == 'QUESTION' && existing().phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && incoming().currentQuestionIndex == existing().currentQuestionIndex + 1) || // TEST: hasOnly removed
-            (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
-            ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
-          )) ||
-          (existing().phase == 'ENDED'
-            && incoming().phase == 'ENDED'
-            && !('nextRoomCode' in existing())
-            && 'nextRoomCode' in incoming()
-            && isValidRoomCode(incoming().nextRoomCode)
-            && incoming().nextRoomCode != roomCode
-            && exists(/databases/$(database)/documents/rooms/$(incoming().nextRoomCode))
-            && get(/databases/$(database)/documents/rooms/$(incoming().nextRoomCode)).data.hostUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['nextRoomCode', 'updatedAt']))
-        );
+        && canUpdateRoom(existing(), incoming(), roomCode);
  
       allow delete: if isVerifiedUser()
         && isValidRoomCode(roomCode)
