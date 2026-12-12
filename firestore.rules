@@ -429,7 +429,7 @@ service cloud.firestore {
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'teamScoringMethod', 'teamNames', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['teamScoringMethod', 'teamNames', 'updatedAt'])) ||
-            (incoming().phase == 'QUESTION' && existing().phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && incoming().currentQuestionIndex == existing().currentQuestionIndex + 1) || // TEST: hasOnly removed
+            (incoming().currentQuestionIndex == existing().currentQuestionIndex + 1) ||
             (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))
           )) ||
