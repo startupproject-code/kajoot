@@ -61,6 +61,7 @@ import {
   hostSwitchLobbyMode,
   hostTransitionPhase,
   hostUpdateLobbyQuiz,
+  hostUpdateLobbyTeamConfig,
   loadAllSavedQuizzes,
   loadMatchHistoryForUser,
   roomDocToPublicState,
@@ -71,6 +72,7 @@ import {
   syncHostRoomStats,
 } from '../firebase/firebaseQuizService';
 import { DEFAULT_QUIZ, SAMPLE_CSV_TEMPLATE } from '../shared/defaultQuiz';
+import { sanitizeTeamNames } from '../shared/firebaseValidation';
 import {
   computeMissingTeamAssignments,
   computeTeamRebalanceUpdates,
@@ -79,14 +81,20 @@ import {
   exportResultsToCsv,
   parseQuizCsv,
   rankPlayers,
+  resolveTeamNames,
+  resolveTeamScoringMethod,
 } from '../shared/quizLogic';
 import {
   AnswerIndex,
+  DEFAULT_TEAM_NAMES,
   MatchHistoryRecord,
   MAX_PLAYERS_PER_ROOM,
+  MAX_TEAM_NAME_LEN,
   QuizQuestion,
   QuizSet,
   RoomMode,
+  TeamNames,
+  TeamScoringMethod,
 } from '../shared/types';
 import {
   appendFloatingReactions,
@@ -292,6 +300,11 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
   const [roomError, setRoomError] = useState<string | null>(null);
   const [launchingRoom, setLaunchingRoom] = useState(false);
   const [selectedRoomMode, setSelectedRoomMode] = useState<RoomMode>('single');
+  const [selectedTeamScoringMethod, setSelectedTeamScoringMethod] =
+    useState<TeamScoringMethod>('total');
+  const [customTeamNames, setCustomTeamNames] = useState<TeamNames>({ ...DEFAULT_TEAM_NAMES });
+  const [draftTeamNames, setDraftTeamNames] = useState<TeamNames>({ ...DEFAULT_TEAM_NAMES });
+  const [savingTeamConfig, setSavingTeamConfig] = useState(false);
   const [teamArrangeMode, setTeamArrangeMode] = useState<'manual' | 'equalization'>('manual');
   const [kickingPlayerId, setKickingPlayerId] = useState<string | null>(null);
   const [swappingPlayerId, setSwappingPlayerId] = useState<string | null>(null);
@@ -496,6 +509,18 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     lastSweepTickAtRef.current = Date.now();
   }, [activeRoomCode]);
 
+  useEffect(() => {
+    if (!roomDoc) return;
+    if (roomDoc.teamScoringMethod) {
+      setSelectedTeamScoringMethod(resolveTeamScoringMethod(roomDoc.teamScoringMethod));
+    }
+    if (roomDoc.teamNames) {
+      const sanitized = sanitizeTeamNames(roomDoc.teamNames);
+      setCustomTeamNames(sanitized);
+      setDraftTeamNames(sanitized);
+    }
+  }, [roomDoc?.teamScoringMethod, roomDoc?.teamNames?.red, roomDoc?.teamNames?.blue]);
+
   // Auto-persist completed match summary into Firestore Match History when reaching ENDED
   useEffect(() => {
     if (
@@ -526,6 +551,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       roomCode: activeRoomCode,
       quiz: activeLiveQuiz,
       mode: roomDoc.mode === 'team' ? 'team' : 'single',
+      teamScoringMethod: roomDoc.teamScoringMethod,
+      teamNames: roomDoc.teamNames,
       players: finalPlayers,
       endedAtMs: Date.now(),
       historyId: historyKey,
@@ -1045,12 +1072,20 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
     carryOver?: {
       previousPlayers?: FirestorePlayerDoc[];
       previousRoomCode?: string;
+      teamScoringMethod?: TeamScoringMethod;
+      teamNames?: Partial<TeamNames> | null;
     }
   ) => {
     soundFx.unlock();
     clearAuthError();
     const quizToLaunch = quizOverride ?? quiz;
     const modeToLaunch = modeOverride ?? selectedRoomMode;
+    const scoringToLaunch = resolveTeamScoringMethod(
+      carryOver?.teamScoringMethod ?? selectedTeamScoringMethod
+    );
+    const teamNamesToLaunch = sanitizeTeamNames(
+      carryOver?.teamNames ?? customTeamNames
+    );
     const invalidIdx = quizToLaunch.questions.findIndex(
       (q) => !q.text.trim() || q.options.some((o) => !o.trim())
     );
@@ -1094,7 +1129,11 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         authedUser.uid,
         quizToLaunch,
         modeToLaunch,
-        carryOver
+        {
+          ...carryOver,
+          teamScoringMethod: scoringToLaunch,
+          teamNames: teamNamesToLaunch,
+        }
       );
       void saveQuizForUser(authedUser.uid, cleanQuiz).catch(() => undefined);
       void cleanupStaleHostRooms(authedUser.uid, {
@@ -1247,6 +1286,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         code: activeRoomCode,
         mode: nextMode,
         players: playersDocs,
+        teamScoringMethod: selectedTeamScoringMethod,
+        teamNames: customTeamNames,
       });
       setPlayersDocs(updated);
       setSelectedRoomMode(nextMode);
@@ -1257,6 +1298,63 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
       setRoomError(formatHostRoomErrorMessage(err));
     } finally {
       setSwitchingLobbyMode(false);
+    }
+  };
+
+  const handleChangeLobbyTeamScoringMethod = async (nextMethod: TeamScoringMethod) => {
+    if (
+      !activeRoomCode ||
+      !roomDoc ||
+      roomDoc.phase !== 'LOBBY' ||
+      savingTeamConfig ||
+      resolveTeamScoringMethod(roomDoc.teamScoringMethod) === nextMethod
+    ) {
+      return;
+    }
+
+    setSelectedTeamScoringMethod(nextMethod);
+    setSavingTeamConfig(true);
+    setRoomError(null);
+    try {
+      await hostUpdateLobbyTeamConfig({
+        code: activeRoomCode,
+        teamScoringMethod: nextMethod,
+      });
+    } catch (err) {
+      setRoomError(formatHostRoomErrorMessage(err));
+    } finally {
+      setSavingTeamConfig(false);
+    }
+  };
+
+  const handleSaveLobbyTeamNames = async (overrideNames?: Partial<TeamNames>) => {
+    if (!activeRoomCode || !roomDoc || roomDoc.phase !== 'LOBBY' || savingTeamConfig) {
+      return;
+    }
+    const sanitizedNext = sanitizeTeamNames(overrideNames ?? draftTeamNames);
+    const currentNames = sanitizeTeamNames(roomDoc.teamNames);
+    setDraftTeamNames(sanitizedNext);
+    setCustomTeamNames(sanitizedNext);
+
+    if (
+      sanitizedNext.red === currentNames.red &&
+      sanitizedNext.blue === currentNames.blue &&
+      roomDoc.teamNames !== undefined
+    ) {
+      return;
+    }
+
+    setSavingTeamConfig(true);
+    setRoomError(null);
+    try {
+      await hostUpdateLobbyTeamConfig({
+        code: activeRoomCode,
+        teamNames: sanitizedNext,
+      });
+    } catch (err) {
+      setRoomError(formatHostRoomErrorMessage(err));
+    } finally {
+      setSavingTeamConfig(false);
     }
   };
 
@@ -1653,6 +1751,10 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
         {/* PHASE: LOBBY */}
         {roomState.phase === 'LOBBY' && (() => {
           const isTeamMode = roomState.mode === 'team';
+          const resolvedLobbyTeamNames = resolveTeamNames(roomState.teamNames);
+          const resolvedLobbyScoringMethod = resolveTeamScoringMethod(
+            roomState.teamScoringMethod
+          );
           const filteredLobbyPlayers = filterLobbyPlayers(
             roomState.players,
             lobbyPlayerSearch
@@ -1695,7 +1797,9 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                       <span className="font-semibold text-sm text-white truncate">
                         {p.name}
                       </span>
-                      {isTeamMode && <TeamBadge team={p.team} compact />}
+                      {isTeamMode && (
+                        <TeamBadge team={p.team} teamNames={resolvedLobbyTeamNames} compact />
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1706,8 +1810,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                       data-testid={`swap-team-${p.id}`}
                       disabled={isSwapping || isKicking}
                       onClick={() => void handleSwapLobbyPlayerTeam(p.id, nextTeam)}
-                      aria-label={`ย้าย ${p.name} ไป${nextTeam === 'red' ? 'ทีมแดง' : 'ทีมน้ำเงิน'}`}
-                      title={`ย้ายไป${nextTeam === 'red' ? 'ทีมแดง' : 'ทีมน้ำเงิน'}`}
+                      aria-label={`ย้าย ${p.name} ไป${resolvedLobbyTeamNames[nextTeam]}`}
+                      title={`ย้ายไป${resolvedLobbyTeamNames[nextTeam]}`}
                       className={`min-h-[36px] min-w-[36px] px-2 rounded-xl border disabled:opacity-50 inline-flex items-center justify-center shrink-0 transition-colors ${
                         nextTeam === 'blue'
                           ? 'border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/25 text-sky-300'
@@ -1928,6 +2032,42 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
 
                         <div
                           role="group"
+                          aria-label="วิธีคำนวณคะแนนทีม"
+                          data-testid="host-team-scoring-toggle"
+                          className="inline-flex items-center rounded-xl bg-slate-800 border border-slate-700 p-1 gap-1"
+                        >
+                          <button
+                            type="button"
+                            data-testid="team-scoring-total-btn"
+                            aria-pressed={resolvedLobbyScoringMethod === 'total'}
+                            disabled={savingTeamConfig}
+                            onClick={() => void handleChangeLobbyTeamScoringMethod('total')}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                              resolvedLobbyScoringMethod === 'total'
+                                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                            }`}
+                          >
+                            <span>คะแนนรวม</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="team-scoring-average-btn"
+                            aria-pressed={resolvedLobbyScoringMethod === 'average'}
+                            disabled={savingTeamConfig}
+                            onClick={() => void handleChangeLobbyTeamScoringMethod('average')}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                              resolvedLobbyScoringMethod === 'average'
+                                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                                : 'text-slate-300 hover:text-white hover:bg-slate-700/70'
+                            }`}
+                          >
+                            <span>เฉลี่ย/คน</span>
+                          </button>
+                        </div>
+
+                        <div
+                          role="group"
                           aria-label="โหมดจัดทีมผู้เล่น"
                           data-testid="host-team-arrange-toggle"
                           className="inline-flex items-center rounded-xl bg-slate-800 border border-slate-700 p-1 gap-1"
@@ -1974,11 +2114,31 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                         data-testid="host-lobby-team-red-list"
                         className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[280px]"
                       >
-                        <div className="inline-flex items-center gap-3 self-start rounded-full border border-rose-500/50 bg-rose-950/60 px-3 py-1 text-xs font-bold text-rose-200 mb-3 shrink-0">
-                          <span>ทีมแดง</span>
+                        <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                          <div className="inline-flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/60 px-2.5 py-1.5 text-xs font-bold text-rose-200 min-w-0 flex-1 max-w-[260px]">
+                            <input
+                              type="text"
+                              data-testid="lobby-team-red-name-input"
+                              aria-label="ชื่อทีมแดง"
+                              maxLength={MAX_TEAM_NAME_LEN}
+                              value={draftTeamNames.red}
+                              onChange={(e) =>
+                                setDraftTeamNames((prev) => ({ ...prev, red: e.target.value }))
+                              }
+                              onBlur={() => void handleSaveLobbyTeamNames()}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                              placeholder={DEFAULT_TEAM_NAMES.red}
+                              className="w-full min-w-0 bg-transparent text-xs font-bold text-rose-100 placeholder:text-rose-300/60 focus:outline-none border-b border-transparent focus:border-rose-400"
+                            />
+                            <Pencil className="w-3 h-3 text-rose-300/70 shrink-0" />
+                          </div>
                           <span
                             data-testid="host-player-count-red"
-                            className="font-mono tabular-nums"
+                            className="font-mono tabular-nums text-xs font-bold text-rose-200 shrink-0"
                           >
                             {redPlayers.length} คน
                           </span>
@@ -1996,7 +2156,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                         ) : filteredRedPlayers.length === 0 ? (
                           <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1">
                             <p className="text-sm text-slate-300 font-semibold">
-                              ไม่พบผู้เล่นในทีมแดง
+                              ไม่พบผู้เล่นใน{resolvedLobbyTeamNames.red}
                             </p>
                             <p className="text-xs text-slate-400">
                               ลองค้นหาด้วยคำอื่นหรือล้างคำค้นหา
@@ -2014,11 +2174,31 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                         data-testid="host-lobby-team-blue-list"
                         className="rounded-3xl bg-slate-800/60 border border-slate-700 p-4 sm:p-5 flex flex-col min-h-[280px]"
                       >
-                        <div className="inline-flex items-center gap-3 self-start rounded-full border border-sky-500/50 bg-sky-950/60 px-3 py-1 text-xs font-bold text-sky-200 mb-3 shrink-0">
-                          <span>ทีมน้ำเงิน</span>
+                        <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                          <div className="inline-flex items-center gap-2 rounded-xl border border-sky-500/50 bg-sky-950/60 px-2.5 py-1.5 text-xs font-bold text-sky-200 min-w-0 flex-1 max-w-[260px]">
+                            <input
+                              type="text"
+                              data-testid="lobby-team-blue-name-input"
+                              aria-label="ชื่อทีมน้ำเงิน"
+                              maxLength={MAX_TEAM_NAME_LEN}
+                              value={draftTeamNames.blue}
+                              onChange={(e) =>
+                                setDraftTeamNames((prev) => ({ ...prev, blue: e.target.value }))
+                              }
+                              onBlur={() => void handleSaveLobbyTeamNames()}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                              placeholder={DEFAULT_TEAM_NAMES.blue}
+                              className="w-full min-w-0 bg-transparent text-xs font-bold text-sky-100 placeholder:text-sky-300/60 focus:outline-none border-b border-transparent focus:border-sky-400"
+                            />
+                            <Pencil className="w-3 h-3 text-sky-300/70 shrink-0" />
+                          </div>
                           <span
                             data-testid="host-player-count-blue"
-                            className="font-mono tabular-nums"
+                            className="font-mono tabular-nums text-xs font-bold text-sky-200 shrink-0"
                           >
                             {bluePlayers.length} คน
                           </span>
@@ -2036,7 +2216,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                         ) : filteredBluePlayers.length === 0 ? (
                           <div className="flex-1 flex flex-col items-center justify-center text-center px-3 py-8 border border-dashed border-slate-700 rounded-2xl space-y-1">
                             <p className="text-sm text-slate-300 font-semibold">
-                              ไม่พบผู้เล่นในทีมน้ำเงิน
+                              ไม่พบผู้เล่นใน{resolvedLobbyTeamNames.blue}
                             </p>
                             <p className="text-xs text-slate-400">
                               ลองค้นหาด้วยคำอื่นหรือล้างคำค้นหา
@@ -2057,6 +2237,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                       players={roomState.players}
                       roomCode={roomState.code}
                       mode={roomState.mode}
+                      teamNames={resolvedLobbyTeamNames}
                       layout="wide"
                     />
                   </div>
@@ -2358,6 +2539,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
             {roomState.mode === 'team' && (
               <TeamBattleBoard
                 players={roomState.players}
+                scoringMethod={roomState.teamScoringMethod}
+                teamNames={roomState.teamNames}
                 compact={true}
               />
             )}
@@ -2366,6 +2549,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
               players={roomState.players}
               totalQuestions={roomState.currentQuestionIndex + 1}
               mode={roomState.mode}
+              teamNames={roomState.teamNames}
               darkSurface={true}
             />
           </main>
@@ -2378,6 +2562,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
             totalPlayers={roomState.totalPlayers}
             players={roomState.players}
             mode={roomState.mode}
+            scoringMethod={roomState.teamScoringMethod}
+            teamNames={roomState.teamNames}
             muted={muted}
             onComplete={() => {
               void hostTransitionPhase({
@@ -2417,7 +2603,11 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                       roomState.players,
                       roomState.quizTitle,
                       roomState.totalQuestions,
-                      roomState.mode
+                      roomState.mode,
+                      {
+                        teamNames: roomState.teamNames,
+                        teamScoringMethod: roomState.teamScoringMethod,
+                      }
                     );
                     downloadTextFile(`quiz-results-${roomState.code}.csv`, csv);
                   }}
@@ -2434,6 +2624,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                     void handleLaunchRoom(activeLiveQuiz, roomState.mode, {
                       previousPlayers: playersDocs,
                       previousRoomCode: activeRoomCode,
+                      teamScoringMethod: roomState.teamScoringMethod,
+                      teamNames: roomState.teamNames,
                     })
                   }
                   className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-2"
@@ -2460,6 +2652,8 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
             {roomState.mode === 'team' && (
               <TeamBattleBoard
                 players={roomState.players}
+                scoringMethod={roomState.teamScoringMethod}
+                teamNames={roomState.teamNames}
                 showWinner={true}
                 showMvp={true}
               />
@@ -2470,6 +2664,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                 <PodiumStage
                   players={roomState.players}
                   mode={roomState.mode}
+                  teamNames={roomState.teamNames}
                   fireworksBurstKey={fireworksBurstKey}
                   darkSurface={true}
                 />
@@ -2479,6 +2674,7 @@ export const ModeratorView: React.FC<ModeratorViewProps> = ({ onBackHome }) => {
                   players={roomState.players}
                   totalQuestions={roomState.totalQuestions}
                   mode={roomState.mode}
+                  teamNames={roomState.teamNames}
                   isFinal={true}
                   hidePodium={true}
                   darkSurface={true}

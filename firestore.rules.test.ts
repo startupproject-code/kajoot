@@ -556,6 +556,69 @@ describe('Phase 0 Dirty Dozen Security Invariants & Rules Checks', () => {
     assert.ok(Array.from(mixedClamp).length <= 24);
     assert.ok(Buffer.byteLength(mixedClamp, 'utf8') <= 96);
   });
-});
 
+  it('validates sanitizeTeamNames, teamScoringMethod, and LOBBY-only team config rules', async () => {
+    const {
+      sanitizeTeamNames,
+      sanitizeTeamScoringMethod,
+      validateMatchHistoryPayload,
+    } = await import('./src/shared/firebaseValidation');
+    const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+
+    assert.deepEqual(sanitizeTeamNames({ red: '   ', blue: '' }), {
+      red: 'ทีมแดง',
+      blue: 'ทีมน้ำเงิน',
+    });
+    const clampedNames = sanitizeTeamNames({
+      red: 'สายฟ้า'.repeat(10),
+      blue: '🔥'.repeat(30),
+    });
+    assert.ok(Array.from(clampedNames.red).length <= 24);
+    assert.ok(Buffer.byteLength(clampedNames.red, 'utf8') <= 96);
+    assert.ok(Array.from(clampedNames.blue).length <= 24);
+    assert.ok(Buffer.byteLength(clampedNames.blue, 'utf8') <= 96);
+    assert.equal(sanitizeTeamScoringMethod('average'), 'average');
+    assert.equal(sanitizeTeamScoringMethod('unknown'), 'total');
+
+    const badRoom = validateRoomPayload({
+      authUid: 'host-1',
+      emailVerified: true,
+      roomCode: '4829',
+      hostUid: 'host-1',
+      phase: 'LOBBY',
+      mode: 'team',
+      teamScoringMethod: 'total',
+      teamNames: { red: 'A'.repeat(25), blue: 'ทีมบี' },
+      currentQuestion: null,
+      totalPlayers: 0,
+      leaderboard: [],
+    });
+    assert.equal(badRoom.ok, false);
+
+    const okHistoryTeam = validateMatchHistoryPayload(
+      {
+        id: 'match_4829_2',
+        ownerUid: 'host-1',
+        roomCode: '4829',
+        quizTitle: 'Team Quiz',
+        mode: 'team',
+        teamScoringMethod: 'average',
+        teamNames: { red: 'ทีมเอ', blue: 'ทีมบี' },
+        players: [],
+        endedAtMs: 1700000000000,
+      },
+      { authUid: 'host-1', emailVerified: true, userId: 'host-1', historyId: 'match_4829_2' }
+    );
+    assert.equal(okHistoryTeam.ok, true);
+
+    for (const text of [rulesText, prodRules]) {
+      assert.match(text, /function isValidTeamScoringMethod\(method\)/);
+      assert.match(text, /function isValidTeamNames\(names\)/);
+      assert.match(
+        text,
+        /existing\(\)\.phase == 'LOBBY'[\s\S]*affectedKeys\(\)\.hasOnly\(\['teamScoringMethod', 'teamNames', 'updatedAt'\]\)/
+      );
+    }
+  });
+});
 

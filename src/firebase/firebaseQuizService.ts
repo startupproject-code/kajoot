@@ -27,6 +27,7 @@ import {
   isValidTeamId,
   pickBalancedTeam,
   rankPlayers,
+  resolveTeamScoringMethod,
 } from '../shared/quizLogic';
 import {
   buildPublicQuestionPayload,
@@ -38,6 +39,7 @@ import {
   sanitizeMatchHistoryRecord,
   sanitizePlayerName,
   sanitizeQuizForFirebase,
+  sanitizeTeamNames,
 } from '../shared/firebaseValidation';
 import { computeRemainingQuestionStats } from '../utils/playerPresenceLogic';
 import { computeRemainingSeconds, ServerClockTracker } from '../utils/questionTimerSync';
@@ -55,6 +57,8 @@ import {
   RoomPublicState,
   RoomReaction,
   TeamId,
+  TeamNames,
+  TeamScoringMethod,
 } from '../shared/types';
 import { auth, db, firebaseRuntimeConfig, handleFirestoreError, OperationType } from './firebaseClient';
 
@@ -119,6 +123,8 @@ export interface FirestoreRoomDoc {
   hostUid: string;
   quizTitle: string;
   mode?: RoomMode;
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: TeamNames;
   phase: RoomPhase;
   currentQuestionIndex: number;
   totalQuestions: number;
@@ -183,10 +189,17 @@ export function roomDocToPublicState(
       : 0;
 
   const players = overridePlayers ?? room.leaderboard ?? [];
+  const safeMode: RoomMode = room.mode === 'team' ? 'team' : 'single';
   return {
     code: room.code,
     quizTitle: room.quizTitle,
-    mode: room.mode === 'team' ? 'team' : 'single',
+    mode: safeMode,
+    ...(safeMode === 'team' || room.teamScoringMethod
+      ? { teamScoringMethod: resolveTeamScoringMethod(room.teamScoringMethod) }
+      : {}),
+    ...(safeMode === 'team' || room.teamNames
+      ? { teamNames: sanitizeTeamNames(room.teamNames) }
+      : {}),
     phase: room.phase,
     currentQuestionIndex: room.currentQuestionIndex,
     totalQuestions: room.totalQuestions,
@@ -507,11 +520,15 @@ export async function createFirebaseRoom(
   options?: {
     previousPlayers?: FirestorePlayerDoc[];
     previousRoomCode?: string;
+    teamScoringMethod?: TeamScoringMethod;
+    teamNames?: Partial<TeamNames> | null;
   }
 ): Promise<{
   code: string;
   quiz: QuizSet;
   mode: RoomMode;
+  teamScoringMethod: TeamScoringMethod;
+  teamNames: TeamNames;
   carriedPlayers: FirestorePlayerDoc[];
 }> {
   const cleanQuiz = sanitizeQuizForFirebase(quizInput);
@@ -519,6 +536,8 @@ export async function createFirebaseRoom(
     throw new Error('ชุดคำถามต้องมีอย่างน้อย 1 ข้อ');
   }
   const safeMode: RoomMode = mode === 'team' ? 'team' : 'single';
+  const safeScoringMethod = resolveTeamScoringMethod(options?.teamScoringMethod);
+  const safeTeamNames = sanitizeTeamNames(options?.teamNames);
 
   let chosenCode = '';
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -548,6 +567,12 @@ export async function createFirebaseRoom(
       hostUid,
       quizTitle: cleanQuiz.title,
       mode: safeMode,
+      ...(safeMode === 'team'
+        ? {
+            teamScoringMethod: safeScoringMethod,
+            teamNames: safeTeamNames,
+          }
+        : {}),
       phase: 'LOBBY',
       currentQuestionIndex: -1,
       totalQuestions: cleanQuiz.questions.length,
@@ -688,7 +713,14 @@ export async function createFirebaseRoom(
     }
   }
 
-  return { code: chosenCode, quiz: cleanQuiz, mode: safeMode, carriedPlayers };
+  return {
+    code: chosenCode,
+    quiz: cleanQuiz,
+    mode: safeMode,
+    teamScoringMethod: safeScoringMethod,
+    teamNames: safeTeamNames,
+    carriedPlayers,
+  };
 }
 
 export async function hostUpdateLobbyQuiz(params: {
@@ -961,6 +993,8 @@ export async function hostSwitchLobbyMode(params: {
   code: string;
   mode: RoomMode;
   players: FirestorePlayerDoc[];
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: Partial<TeamNames> | null;
 }): Promise<FirestorePlayerDoc[]> {
   const normalized = normalizePlayersForRoom(params.players);
   const targetMode: RoomMode = params.mode === 'team' ? 'team' : 'single';
@@ -1001,20 +1035,61 @@ export async function hostSwitchLobbyMode(params: {
 
   const survivingPlayers = updatedPlayers.filter((p) => !missingIds.has(p.id));
   const ranked = rankPlayers(survivingPlayers);
+  const roomPatch: Record<string, unknown> = {
+    mode: targetMode,
+    totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
+    leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (targetMode === 'team') {
+    if (params.teamScoringMethod !== undefined) {
+      roomPatch.teamScoringMethod = resolveTeamScoringMethod(params.teamScoringMethod);
+    }
+    if (params.teamNames !== undefined) {
+      roomPatch.teamNames = sanitizeTeamNames(params.teamNames);
+    }
+  }
 
   try {
     serverClock.beginWrite('room');
-    await updateDoc(doc(db, 'rooms', params.code), {
-      mode: targetMode,
-      totalPlayers: Math.min(MAX_PLAYERS_PER_ROOM, ranked.length),
-      leaderboard: ranked.slice(0, MAX_PLAYERS_PER_ROOM),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'rooms', params.code), roomPatch);
     serverClock.finishWrite('room');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${params.code}`);
   }
   return survivingPlayers;
+}
+
+export async function hostUpdateLobbyTeamConfig(params: {
+  code: string;
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: Partial<TeamNames> | null;
+}): Promise<{ teamScoringMethod?: TeamScoringMethod; teamNames?: TeamNames }> {
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  const updated: { teamScoringMethod?: TeamScoringMethod; teamNames?: TeamNames } = {};
+
+  if (params.teamScoringMethod !== undefined) {
+    const safeMethod = resolveTeamScoringMethod(params.teamScoringMethod);
+    patch.teamScoringMethod = safeMethod;
+    updated.teamScoringMethod = safeMethod;
+  }
+  if (params.teamNames !== undefined) {
+    const safeNames = sanitizeTeamNames(params.teamNames);
+    patch.teamNames = safeNames;
+    updated.teamNames = safeNames;
+  }
+
+  try {
+    serverClock.beginWrite('room');
+    await updateDoc(doc(db, 'rooms', params.code), patch);
+    serverClock.finishWrite('room');
+    return updated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${params.code}`);
+  }
 }
 
 export async function hostStartOrAdvanceQuestion(params: {

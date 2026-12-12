@@ -73,6 +73,18 @@ service cloud.firestore {
       return team == null || (team is string && team.size() >= 3 && team.size() <= 10 && team in ['red', 'blue']);
     }
 
+    function isValidTeamScoringMethod(method) {
+      return method is string && method.size() >= 5 && method.size() <= 10 && method in ['total', 'average'];
+    }
+
+    function isValidTeamNames(names) {
+      return names is map
+        && names.keys().hasAll(['red', 'blue'])
+        && names.keys().hasOnly(['red', 'blue'])
+        && isBoundedText(names.red, 1, 24, 96)
+        && isBoundedText(names.blue, 1, 24, 96);
+    }
+
     function isValidReactionEmoji(emoji) {
       return emoji is string && emoji.size() >= 1 && emoji.size() <= 16 && emoji in ['👏', '🔥', '❤️', '😂', '🎉', '😮'];
     }
@@ -156,7 +168,7 @@ service cloud.firestore {
           'code', 'hostUid', 'quizTitle', 'phase', 'currentQuestionIndex',
           'totalQuestions', 'currentQuestion', 'questionStartedAt', 'questionEndsAt',
           'answeredCount', 'totalPlayers', 'maxPlayers', 'answerCounts', 'leaderboard',
-          'createdAt', 'updatedAt', 'mode', 'nextRoomCode'
+          'createdAt', 'updatedAt', 'mode', 'teamScoringMethod', 'teamNames', 'nextRoomCode'
         ])
         && data.code is string && data.code.size() == 4 && data.code == roomCode
         && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
@@ -196,6 +208,8 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && (!('mode' in data) || (data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']))
+        && (!('teamScoringMethod' in data) || isValidTeamScoringMethod(data.teamScoringMethod))
+        && (!('teamNames' in data) || isValidTeamNames(data.teamNames))
         && (!('nextRoomCode' in data) || isValidRoomCode(data.nextRoomCode));
     }
 
@@ -279,6 +293,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerUid', 'roomCode', 'quizId', 'quizTitle', 'mode',
+          'teamScoringMethod', 'teamNames',
           'totalQuestions', 'totalPlayers', 'winningTeam', 'redScore', 'blueScore',
           'topWinnerName', 'topWinnerScore', 'players', 'endedAtMs', 'createdAt'
         ])
@@ -288,6 +303,8 @@ service cloud.firestore {
         && isValidId(data.quizId)
         && isBoundedText(data.quizTitle, 1, 120, 480)
         && data.mode is string && data.mode.size() >= 4 && data.mode.size() <= 10 && data.mode in ['single', 'team']
+        && (!('teamScoringMethod' in data) || isValidTeamScoringMethod(data.teamScoringMethod))
+        && (!('teamNames' in data) || isValidTeamNames(data.teamNames))
         && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
         && data.totalPlayers is int && data.totalPlayers >= 0 && data.totalPlayers <= 100
         && (data.winningTeam == null || (data.winningTeam is string && data.winningTeam in ['red', 'blue', 'tie']))
@@ -397,6 +414,8 @@ service cloud.firestore {
             (incoming().phase == existing().phase && incoming().diff(existing()).affectedKeys().hasOnly(['answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['quizTitle', 'totalQuestions', 'updatedAt'])) ||
             (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
+            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'teamScoringMethod', 'teamNames', 'totalPlayers', 'leaderboard', 'updatedAt'])) ||
+            (existing().phase == 'LOBBY' && incoming().phase == 'LOBBY' && incoming().currentQuestionIndex == -1 && incoming().currentQuestion == null && incoming().diff(existing()).affectedKeys().hasOnly(['teamScoringMethod', 'teamNames', 'updatedAt'])) ||
             (incoming().phase == 'QUESTION' && existing().phase in ['LOBBY', 'REVEAL', 'LEADERBOARD'] && incoming().currentQuestionIndex == existing().currentQuestionIndex + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestionIndex', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             (incoming().phase == 'REVEAL' && existing().phase == 'QUESTION' && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt'])) ||
             ((incoming().phase == 'LEADERBOARD' || incoming().phase == 'SHOWCASE' || incoming().phase == 'ENDED') && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'currentQuestion', 'questionStartedAt', 'questionEndsAt', 'answeredCount', 'totalPlayers', 'answerCounts', 'leaderboard', 'updatedAt']))

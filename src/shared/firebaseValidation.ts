@@ -3,14 +3,18 @@ import { isValidAvatarId, isValidRoomCode, sanitizeSafeMediaUrl } from './quizLo
 import {
   AnswerIndex,
   AvatarId,
+  DEFAULT_TEAM_NAMES,
   MatchHistoryPlayerSummary,
   MatchHistoryRecord,
   MAX_PLAYERS_PER_ROOM,
+  MAX_TEAM_NAME_LEN,
   PublicQuestionView,
   QuizSet,
   REACTION_EMOJIS,
   ReactionEmoji,
   RoomPhase,
+  TeamNames,
+  TeamScoringMethod,
 } from './types';
 
 // Constants synchronized verbatim with firebase-blueprint.json & firestore.rules
@@ -24,9 +28,11 @@ export const MAX_OPTION_TEXT_LEN = 200;
 export const MAX_MEDIA_URL_LEN = 2048;
 export const MAX_IMAGE_DATA_URL_LEN = 700_000;
 export const MAX_PLAYER_NAME_LEN = 24;
+export const MAX_TEAM_NAME_BYTES = MAX_TEAM_NAME_LEN * 4;
 export const MAX_POSE_ID_LEN = 32;
 export const MAX_ANSWER_ID_LEN = 140;
 export const MAX_REACTION_SEQ = 1_000_000;
+export { MAX_TEAM_NAME_LEN };
 
 export function clampCleanText(
   input: unknown,
@@ -62,6 +68,43 @@ export function isValidFirebaseId(id: string): boolean {
 
 export function sanitizePlayerName(name: string): string {
   return clampCleanText(name, MAX_PLAYER_NAME_LEN, MAX_PLAYER_NAME_LEN * 4);
+}
+
+export function sanitizeTeamScoringMethod(method: unknown): TeamScoringMethod {
+  return method === 'average' ? 'average' : 'total';
+}
+
+export function sanitizeTeamNames(teamNames?: Partial<TeamNames> | null): TeamNames {
+  return {
+    red:
+      clampCleanText(teamNames?.red, MAX_TEAM_NAME_LEN, MAX_TEAM_NAME_BYTES) ||
+      DEFAULT_TEAM_NAMES.red,
+    blue:
+      clampCleanText(teamNames?.blue, MAX_TEAM_NAME_LEN, MAX_TEAM_NAME_BYTES) ||
+      DEFAULT_TEAM_NAMES.blue,
+  };
+}
+
+function isBoundedTextValue(val: unknown, minChars: number, maxChars: number, maxUtf8Bytes: number): boolean {
+  if (typeof val !== 'string') return false;
+  const codePoints = Array.from(val).length;
+  const utf8Bytes = new TextEncoder().encode(val).length;
+  return codePoints >= minChars && codePoints <= maxChars && utf8Bytes <= maxUtf8Bytes;
+}
+
+function isValidTeamNamesPayload(teamNames: unknown): boolean {
+  if (typeof teamNames !== 'object' || teamNames === null || Array.isArray(teamNames)) {
+    return false;
+  }
+  const obj = teamNames as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length !== 2 || !('red' in obj) || !('blue' in obj)) {
+    return false;
+  }
+  return (
+    isBoundedTextValue(obj.red, 1, MAX_TEAM_NAME_LEN, MAX_TEAM_NAME_BYTES) &&
+    isBoundedTextValue(obj.blue, 1, MAX_TEAM_NAME_LEN, MAX_TEAM_NAME_BYTES)
+  );
 }
 
 export function sanitizeQuizForFirebase(quiz: QuizSet): QuizSet {
@@ -163,6 +206,8 @@ export function validateRoomPayload(input: {
   hostUid: string;
   phase: RoomPhase;
   mode?: 'single' | 'team';
+  teamScoringMethod?: TeamScoringMethod;
+  teamNames?: TeamNames;
   currentQuestion: PublicQuestionView | null;
   totalPlayers: number;
   leaderboard: unknown[];
@@ -175,6 +220,16 @@ export function validateRoomPayload(input: {
   }
   if (input.mode !== undefined && input.mode !== 'single' && input.mode !== 'team') {
     return { ok: false, reason: 'Invalid room mode' };
+  }
+  if (
+    input.teamScoringMethod !== undefined &&
+    input.teamScoringMethod !== 'total' &&
+    input.teamScoringMethod !== 'average'
+  ) {
+    return { ok: false, reason: 'Invalid team scoring method' };
+  }
+  if (input.teamNames !== undefined && !isValidTeamNamesPayload(input.teamNames)) {
+    return { ok: false, reason: 'Invalid team names' };
   }
   if (input.totalPlayers < 0 || input.totalPlayers > MAX_PLAYERS_PER_ROOM) {
     return { ok: false, reason: 'Player count out of bounds' };
@@ -336,13 +391,25 @@ export function sanitizeMatchHistoryRecord(record: MatchHistoryRecord): MatchHis
       };
     });
 
+  const safeMode = record.mode === 'team' ? 'team' : 'single';
+  const safeScoringMethod = sanitizeTeamScoringMethod(record.teamScoringMethod);
+  const safeTeamNames = sanitizeTeamNames(record.teamNames);
+
   return {
     id: isValidFirebaseId(record.id) ? record.id : `match_${Date.now().toString(36)}`,
     ownerUid: isValidFirebaseId(record.ownerUid) ? record.ownerUid : '',
     roomCode: isValidRoomCode(record.roomCode) ? record.roomCode.trim() : '0000',
     quizId: isValidFirebaseId(record.quizId) ? record.quizId : 'quiz',
-    quizTitle: (record.quizTitle || 'เกมตอบคำถาม').trim().slice(0, MAX_QUIZ_TITLE_LEN) || 'เกมตอบคำถาม',
-    mode: record.mode === 'team' ? 'team' : 'single',
+    quizTitle:
+      clampCleanText(record.quizTitle, MAX_QUIZ_TITLE_LEN, MAX_QUIZ_TITLE_LEN * 4) ||
+      'เกมตอบคำถาม',
+    mode: safeMode,
+    ...(safeMode === 'team'
+      ? {
+          teamScoringMethod: safeScoringMethod,
+          teamNames: safeTeamNames,
+        }
+      : {}),
     totalQuestions: Math.max(1, Math.min(MAX_QUESTIONS_PER_QUIZ, Math.round(Number(record.totalQuestions) || 1))),
     totalPlayers: Math.max(0, Math.min(MAX_PLAYERS_PER_ROOM, cleanPlayers.length)),
     winningTeam:
@@ -381,6 +448,16 @@ export function validateMatchHistoryPayload(
   }
   if (data.mode !== 'single' && data.mode !== 'team') {
     return { ok: false, reason: 'Invalid mode' };
+  }
+  if (
+    data.teamScoringMethod !== undefined &&
+    data.teamScoringMethod !== 'total' &&
+    data.teamScoringMethod !== 'average'
+  ) {
+    return { ok: false, reason: 'Invalid team scoring method' };
+  }
+  if (data.teamNames !== undefined && !isValidTeamNamesPayload(data.teamNames)) {
+    return { ok: false, reason: 'Invalid team names' };
   }
   if (!Array.isArray(data.players) || data.players.length > MAX_PLAYERS_PER_ROOM) {
     return { ok: false, reason: 'Players summary out of bounds' };
